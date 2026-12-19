@@ -34,7 +34,45 @@ import { decodePitch, decodeYaw, encodePitch, encodeYaw } from "./quantise.ts";
  *
  * Out-of-domain values are **rejected, not clamped** (§6.2). Clamping is for
  * values the server derives itself; a client sending one is a violation.
+ *
+ * Encoding, by contrast, **throws** on a message the wire cannot represent: an
+ * integer that does not fit its field, a non-finite number, a string over its
+ * field's byte cap, a `fieldMask` bit with no value behind it, or a frame over
+ * `MAX_FRAME_BYTES`. Each of those is a bug in the sender, and the alternative —
+ * silently truncating or wrapping — puts a plausible but wrong frame on the
+ * wire. Domain rules (reserved bits, sequence order) are left to the decoder,
+ * so a test can still build a violating frame deliberately.
  */
+
+/** A frame the receiver would refuse at §6 step 2 is never produced. */
+function finishFrame(writer: ByteWriter): Uint8Array {
+  if (writer.length > MAX_FRAME_BYTES) {
+    throw new RangeError(`encoded frame of ${writer.length} bytes exceeds MAX_FRAME_BYTES (${MAX_FRAME_BYTES})`);
+  }
+  return writer.finish();
+}
+
+/** The mask claims a field, so its value must be present. */
+function required<T>(value: T | undefined, field: string, playerId: number): T {
+  if (value === undefined) {
+    throw new RangeError(`entity ${playerId}: fieldMask sets ${field} but no value was given`);
+  }
+  return value;
+}
+
+/**
+ * Angles are checked before quantising: `encodeYaw(NaN)` would otherwise come
+ * out as a valid-looking `0`, hiding a broken simulation value.
+ */
+function quantisedYaw(yaw: number): number {
+  if (!Number.isFinite(yaw)) throw new RangeError(`yaw is not finite: ${yaw}`);
+  return encodeYaw(yaw);
+}
+
+function quantisedPitch(pitch: number): number {
+  if (!Number.isFinite(pitch)) throw new RangeError(`pitch is not finite: ${pitch}`);
+  return encodePitch(pitch);
+}
 
 // ---------------------------------------------------------------- encoding --
 
@@ -44,7 +82,7 @@ export function encodeClientMessage(message: ClientMessage): Uint8Array {
     case ClientMessageType.Hello:
       writer.u8(ClientMessageType.Hello);
       writer.u16(message.protocolVersion);
-      writer.str(message.idToken);
+      writer.str(message.idToken, LIMITS.idTokenMaxBytes);
       break;
 
     case ClientMessageType.Input:
@@ -54,8 +92,8 @@ export function encodeClientMessage(message: ClientMessage): Uint8Array {
       for (const command of message.commands) {
         writer.u32(command.sequence);
         writer.u16(command.buttons);
-        writer.u16(encodeYaw(command.yaw));
-        writer.i16(encodePitch(command.pitch));
+        writer.u16(quantisedYaw(command.yaw));
+        writer.i16(quantisedPitch(command.pitch));
       }
       break;
 
@@ -68,7 +106,7 @@ export function encodeClientMessage(message: ClientMessage): Uint8Array {
       writer.u8(ClientMessageType.Leave);
       break;
   }
-  return writer.finish();
+  return finishFrame(writer);
 }
 
 export function encodeServerMessage(message: ServerMessage): Uint8Array {
@@ -87,7 +125,7 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
     case ServerMessageType.Reject:
       writer.u8(ServerMessageType.Reject);
       writer.u16(message.reasonCode);
-      writer.str(message.detail);
+      writer.str(message.detail, LIMITS.detailMaxBytes);
       break;
 
     case ServerMessageType.Snapshot:
@@ -101,25 +139,29 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
       for (const entity of message.entities) {
         writer.u16(entity.playerId);
         writer.u16(entity.fieldMask);
-        // Ascending bit order, and only the fields the mask claims.
-        if ((entity.fieldMask & EntityField.Position) !== 0 && entity.position !== undefined) {
-          writer.f32(entity.position.x);
-          writer.f32(entity.position.y);
-          writer.f32(entity.position.z);
+        // Ascending bit order, and every field the mask claims. Skipping a
+        // claimed field would shift every later byte of the frame.
+        const id = entity.playerId;
+        if ((entity.fieldMask & EntityField.Position) !== 0) {
+          const position = required(entity.position, "position", id);
+          writer.f32(position.x);
+          writer.f32(position.y);
+          writer.f32(position.z);
         }
-        if ((entity.fieldMask & EntityField.Velocity) !== 0 && entity.velocity !== undefined) {
-          writer.f32(entity.velocity.x);
-          writer.f32(entity.velocity.y);
-          writer.f32(entity.velocity.z);
+        if ((entity.fieldMask & EntityField.Velocity) !== 0) {
+          const velocity = required(entity.velocity, "velocity", id);
+          writer.f32(velocity.x);
+          writer.f32(velocity.y);
+          writer.f32(velocity.z);
         }
-        if ((entity.fieldMask & EntityField.Yaw) !== 0 && entity.yaw !== undefined) {
-          writer.u16(encodeYaw(entity.yaw));
+        if ((entity.fieldMask & EntityField.Yaw) !== 0) {
+          writer.u16(quantisedYaw(required(entity.yaw, "yaw", id)));
         }
-        if ((entity.fieldMask & EntityField.Pitch) !== 0 && entity.pitch !== undefined) {
-          writer.i16(encodePitch(entity.pitch));
+        if ((entity.fieldMask & EntityField.Pitch) !== 0) {
+          writer.i16(quantisedPitch(required(entity.pitch, "pitch", id)));
         }
-        if ((entity.fieldMask & EntityField.StateFlags) !== 0 && entity.stateFlags !== undefined) {
-          writer.u8(entity.stateFlags);
+        if ((entity.fieldMask & EntityField.StateFlags) !== 0) {
+          writer.u8(required(entity.stateFlags, "stateFlags", id));
         }
       }
       break;
@@ -133,7 +175,7 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
     case ServerMessageType.PlayerJoin:
       writer.u8(ServerMessageType.PlayerJoin);
       writer.u16(message.playerId);
-      writer.str(message.displayName);
+      writer.str(message.displayName, LIMITS.displayNameMaxBytes);
       break;
 
     case ServerMessageType.PlayerLeave:
@@ -142,7 +184,7 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
       writer.u16(message.reasonCode);
       break;
   }
-  return writer.finish();
+  return finishFrame(writer);
 }
 
 // ---------------------------------------------------------------- decoding --

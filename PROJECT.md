@@ -1,6 +1,9 @@
 # PROJECT.md — NULLPOINT
 
-> **Status:** Pre-production. No game code exists yet.
+> **Status:** In development. A playable single-player third-person combat
+> prototype exists, and the authoritative server core — Phase 3, Server Core &
+> Transport — was formally completed on 2026-12-19; the browser client does not
+> yet connect to it (Phase 4). See `PROJECT_STATUS.md`.
 > Design decisions marked **OPEN** are undecided and must not be assumed.
 
 ---
@@ -132,7 +135,6 @@ Each must be decided by the developer before the phase that depends on it.
 
 | ID | Question | Blocks phase |
 | -- | -------- | ------------ |
-| Q1 | How many players per match? | Phase 4 |
 | Q2 | Game mode(s)? Free-for-all deathmatch, team deathmatch, objective? | Phase 6 |
 | Q3 | Match length and win condition? Score limit, time limit, rounds? | Phase 6 |
 | Q4 | Weapon roster — how many, and what kinds? | Phase 5 |
@@ -149,7 +151,7 @@ Each must be decided by the developer before the phase that depends on it.
 
 | ID | Question | Blocks phase |
 | -- | -------- | ------------ |
-| Q13 | Where does the game server run? (local only, VPS, container host) Firebase Hosting **cannot** host it — it serves static files only. | Phase 3 |
+| Q13 | *Answered for Phase 3 (local only — see Answered).* Where does the server run **for remote play**? (VPS, container host) Firebase Hosting **cannot** host it — it serves static files only. | Phase 10 |
 | Q14 | How do players find a match — a fixed server URL, a room code, or a server list? | Phase 6 |
 | Q15 | Which Firebase products are in use? Auth and Firestore are assumed necessary; Hosting, Storage and Analytics are undecided. | Phase 7 |
 | Q16 | Which sign-in methods? (anonymous, Google, email/password) | Phase 7 |
@@ -158,8 +160,6 @@ Each must be decided by the developer before the phase that depends on it.
 | Q19 | Are third-party (free/CC) assets acceptable, or is all art to be self-made? | Phase 8 |
 | Q20 | Which browsers must be supported, and to what standard? §5 currently *assumes* Chromium-first, Firefox/Safari best-effort. | Phase 10 |
 | Q21 | What is the performance target, and on what reference hardware? §5 currently *assumes* 60 FPS at 1080p on a mid-range discrete GPU. | Phase 9 |
-| Q22 | The repository's default branch is `master` (tracking `origin/master`), but `CLAUDE.md` §10 refers to `main`. Which is correct? | Phase 1 |
-| Q23 | "Phase 3" now names two different things: the roadmap's Server Core & Transport, and the character integration delivered on 2026-08-10. Renumber the roadmap, or keep character work outside the numbering? | Nothing — but every phase reference stays ambiguous until answered |
 
 ### Answered
 
@@ -168,6 +168,10 @@ Each must be decided by the developer before the phase that depends on it.
 | Q9 | 2026-08-10 | Movement is walk, run, sprint, jump and crouch only. Sliding is explicitly deferred; dash and mantle are not in scope. Decided by the Phase 1 brief. |
 | Q12 | 2026-08-10 | A **visible humanoid is required from the first playable build** — a capsule is not acceptable as the player representation. A clearly-marked placeholder may stand in until a licensed rigged asset is supplied. |
 | Q19 | 2026-08-10 | Third-party assets **are** acceptable provided the licence permits this use; CC0 is preferred (Quaternius, Poly Pizza, Mixamo-compatible). Licence-unclear assets remain banned (`CLAUDE.md` §8). |
+| Q1 | 2026-12-19 | **At most 8 players per match.** Enforced server-side as `MAX_PLAYERS_PER_ROOM`; the ninth is refused with `REASON_ROOM_FULL`. The wire format's own ceiling is 247. |
+| Q13 | 2026-12-19 | **Local-only for now.** The server runs on the developer's machine; TLS, `wss://` and a hosting target are deferred to Phase 10, where the remote-hosting half of Q13 stays open. |
+| Q22 | 2026-12-19 | **`master` is canonical.** It is the repository's only branch, the remote's default (`origin/HEAD → master`), and what `origin/master` tracks. `CLAUDE.md` §10 was corrected; no branch was renamed and the remote was not changed. |
+| Q23 | 2026-12-19 | **The roadmap's Phases 1–10 are the only phase numbers.** Work the developer's briefs called "Phase 3", "3B", "3.5" and "4" (character, locomotion, camera, Map 01) is recorded as *interim work* between Phases 2 and 3, not as phases. "Sessions" are subdivisions of a phase: the former "Phase 5 Session A/B" were Phase 3 Sessions A/B. |
 
 ---
 

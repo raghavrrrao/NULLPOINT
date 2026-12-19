@@ -22,7 +22,8 @@
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed",
     "dev:server": "npm run dev --workspace @nullpoint/server",
-    "test:integration": "node --test --experimental-strip-types \"tests/integration/**/*.test.ts\""
+    "test:integration": "node --test --experimental-strip-types \"tests/integration/**/*.test.ts\"",
+    "test:soak": "node --test --experimental-strip-types \"tests/soak/**/*.test.ts\""
   },
   "devDependencies": {
     "@playwright/test": "1.62.1",

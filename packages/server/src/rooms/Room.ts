@@ -2,6 +2,7 @@ import {
   EntityField,
   IMPLEMENTED_ENTITY_FIELDS,
   LIMITS,
+  MAX_PLAYERS_PER_ROOM,
   MovementState,
   SIM_HZ,
   SNAPSHOT_HZ,
@@ -42,8 +43,8 @@ export interface RoomDiagnostics {
  * frame rate — a player on a 30 Hz laptop and one on a 240 Hz desktop are
  * simulated identically.
  *
- * Session B runs movement only. Combat, health and respawn-on-death are
- * Session C; the shapes here are chosen so adding them does not restructure it.
+ * Phase 3 runs movement only. Combat, health and respawn-on-death are
+ * Phase 5; the shapes here are chosen so adding them does not restructure it.
  */
 export class Room {
   readonly map: GameplayMap;
@@ -75,6 +76,11 @@ export class Room {
 
   get playerCount(): number {
     return this.players.size;
+  }
+
+  /** True when the next handshake must be refused with `REASON_ROOM_FULL`. */
+  get isFull(): boolean {
+    return this.players.size >= MAX_PLAYERS_PER_ROOM;
   }
 
   get diagnostics(): RoomDiagnostics {
@@ -114,7 +120,13 @@ export class Room {
     throw new Error("no free player id");
   }
 
+  /**
+   * Admits a player. Callers check `isFull` first and refuse with
+   * `REASON_ROOM_FULL`; this throws as a backstop, so no path can grow the room
+   * past `MAX_PLAYERS_PER_ROOM` — and so past what a snapshot can carry.
+   */
   addPlayer(displayName: string): ServerPlayer {
+    if (this.isFull) throw new Error(`room is full (${MAX_PLAYERS_PER_ROOM} players)`);
     const playerId = this.allocatePlayerId();
     const player = new ServerPlayer(playerId, displayName, this.world, this.selectSpawn());
     this.players.set(playerId, player);
@@ -201,9 +213,9 @@ export class Room {
    * Builds a snapshot for one client.
    *
    * `ackInputSequence` is per-recipient — it is what drives that client's
-   * reconciliation in Session C, and it means nothing to anyone else.
+   * reconciliation in Phase 4, and it means nothing to anyone else.
    *
-   * Session B sends **FULL** snapshots only. Delta encoding needs per-client
+   * Phase 3 sends **FULL** snapshots only. Delta encoding needs per-client
    * baseline tracking, which is real work and belongs with the prediction it
    * exists to serve.
    */

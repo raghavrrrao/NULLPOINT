@@ -29,7 +29,7 @@ import type { CharacterBody, ServerWorld } from "./world.ts";
  *
  * The movement equations are **not** reimplemented here. They live in
  * `@nullpoint/shared` and both sides run the identical code, which is the whole
- * reason prediction can work in Session C.
+ * reason prediction can work in Phase 4.
  */
 
 const STAND_HALF_HEIGHT = capsuleHalfHeight(PLAYER_CONFIG.standHeight, PLAYER_CONFIG.radius);

@@ -150,6 +150,19 @@ export const FIXED_SIZES = {
   playerLeave: 5,
 } as const;
 
+/** `S_SNAPSHOT` header, before the entity list (§5.3). */
+export const SNAPSHOT_HEADER_BYTES = 19;
+/** One entity carrying every v1 field: `2 + 2 + 12 + 12 + 2 + 2 + 1` (§8). */
+export const FULL_ENTITY_BYTES = 33;
+/**
+ * Most entities a FULL snapshot can carry and still fit in `MAX_FRAME_BYTES`:
+ * 247. This is a ceiling imposed by the wire format, independent of how many
+ * players a match is designed for; the room limit must sit below it.
+ */
+export const MAX_FULL_SNAPSHOT_ENTITIES = Math.floor(
+  (MAX_FRAME_BYTES - SNAPSHOT_HEADER_BYTES) / FULL_ENTITY_BYTES,
+);
+
 /** `C_INPUT` is `6 + commandCount * 10`. */
 export const INPUT_HEADER_BYTES = 6;
 export const INPUT_COMMAND_BYTES = 10;

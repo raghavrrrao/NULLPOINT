@@ -129,6 +129,21 @@ Rules:
   `REASON_TIMEOUT`.
 - The server may close at any time; the client must handle close without
   throwing and must not auto-reconnect in a tight loop.
+- A room holds at most **`MAX_PLAYERS_PER_ROOM` = 8** players (Q1). A
+  `C_HELLO` that passes authentication while the room is full is refused with
+  `REASON_ROOM_FULL`. Capacity is checked *after* authentication, so an
+  unauthenticated client learns nothing about the room.
+
+**Admission before the protocol.** Two refusals happen in the HTTP upgrade,
+before a WebSocket exists, so they carry no `S_REJECT` and no reason code:
+
+| HTTP status | When |
+| ----------- | ---- |
+| `403` | The handshake carries an `Origin` header that is not on the server's allowlist (§6, below the table). |
+| `503` | The server is at its connection ceiling, or has failed safe after an internal fault. |
+
+A client treats `503` as "try again later" and `403` as a configuration error,
+and auto-reconnects after neither in a tight loop.
 
 ---
 
@@ -187,9 +202,17 @@ Total size: `6 + commandCount * 10` bytes. A mismatch → disconnect.
 | 8 | `i16` | `pitch` | Quantised and clamped, §1.2 |
 
 Commands are ordered oldest → newest. The server applies **at most one command
-per player per tick**, ignores any `sequence` at or below the last one it
-applied, and drops the whole message if sequences are not strictly increasing
-within it.
+per player per tick** and ignores any command whose `sequence` is at or below the
+last one it applied — overlap between consecutive messages is how the
+redundancy above works, so it is normal traffic, not an error.
+
+**Out-of-order sequences disconnect** with `REASON_INVALID_FIELD` (§6.2):
+
+- sequences that are not strictly increasing **within** a message, or
+- a message whose newest `sequence` is **lower** than the newest already
+  received on the connection.
+
+Over an ordered transport a conforming client can trigger neither.
 
 There is **no client timestamp** in an `InputCommand`. Timing is derived from
 the server's own tick and the measured RTT — a client cannot claim when it acted.
@@ -373,6 +396,24 @@ Every failure is a **clean close** — send `S_REJECT` where the connection is
 still usable, then `close(4000 + reasonCode)`. Never throw out of the read path.
 Never process a partially validated message.
 
+**Transport ceiling (below step 2).** A WebSocket implementation assembles a
+whole message before it can be inspected, so a server also sets a hard transport
+limit to bound the memory one frame can cost. NULLPOINT's server uses
+**8 × `MAX_FRAME_BYTES` (65 536 bytes)**. A frame above `MAX_FRAME_BYTES` but
+within that ceiling reaches step 2 and gets `S_REJECT` + `4006` as above. A
+frame above the ceiling is refused by the transport while it is still being
+read and closed with the standard WebSocket code **`1009`** ("message too
+big"), with no `S_REJECT`, because the frame never becomes a message. A client
+must treat `1009` exactly as it treats `4006`. No conforming client can produce
+either, since it never builds a frame over `MAX_FRAME_BYTES`.
+
+**Browser origin (before step 1).** A browser always sends `Origin` on a
+WebSocket handshake, and page script cannot change or remove it. The server
+admits a handshake only if its `Origin` is absent (not a browser) or exactly
+matches an entry on its allowlist — by default the local development client,
+`http://localhost:5173` and `http://127.0.0.1:5173`, and `vite preview` on
+port 4173. Anything else, including `null`, is refused with HTTP `403` (§3).
+
 ### 6.1 Rate limits
 
 Token bucket per connection, per message type. Initial values:
@@ -396,7 +437,7 @@ expected to be tuned in Phase 4 with measurements.
 | `idToken` length | 1 – 4096 |
 | `commandCount` | 1 – 8 |
 | `buttons` | bits 9–15 must be zero |
-| `sequence` | strictly increasing within a message and across messages |
+| `sequence` | strictly increasing within a message; a message's newest `sequence` ≥ the newest already received on the connection (overlap with earlier messages is allowed and ignored, §4.2) |
 | `ackSnapshotTick` | ≤ server's current tick |
 | `pitch` | −32767 – 32767 (decodes to ±π/2) |
 
@@ -424,7 +465,7 @@ application range).
 | 8 | `REASON_AUTH_FAILED` | Firebase ID token missing, invalid or expired |
 | 9 | `REASON_HANDSHAKE_TIMEOUT` | No `C_HELLO` within 5000 ms |
 | 10 | `REASON_TIMEOUT` | No traffic within 10000 ms |
-| 11 | `REASON_ROOM_FULL` | Room at capacity — **OPEN (Q1)** |
+| 11 | `REASON_ROOM_FULL` | Room at capacity — `MAX_PLAYERS_PER_ROOM` (8) players |
 | 12 | `REASON_SERVER_SHUTDOWN` | Server stopping |
 | 13 | `REASON_KICKED` | Removed by the server |
 | 14 | `REASON_INTERNAL_ERROR` | Server fault; not the client's doing |
@@ -452,7 +493,12 @@ For *N* players in a room, per client, at 20 Hz, worst case (all entities full):
 Up: `6 + 3×10` = 36 bytes at 60 Hz ≈ **2.1 KB/s** (3 redundant commands).
 
 Delta encoding and idle players reduce the down figure substantially in
-practice. Actual player count is **OPEN (Q1)**.
+practice. A room holds at most **8** players (Q1), so the *N* = 8 row is the
+worst case; the *N* = 16 row is beyond the limit and kept only for scale.
+
+The wire format itself caps a FULL snapshot at **247** entities —
+`floor((MAX_FRAME_BYTES − 19) / 33)` — which any future room limit must stay
+under (`MAX_FULL_SNAPSHOT_ENTITIES` in `shared/src/protocol/constants.ts`).
 
 ---
 
@@ -469,8 +515,12 @@ Binding, per `CLAUDE.md` §9:
   documented precision, at the boundaries (`0`, `±π`, `±π/2`) and across wrap.
 - Delta/baseline: a client that misses the baseline and receives only deltas
   recovers correctly on the next `FULL`.
-- Sequence handling: out-of-order, duplicate and replayed `sequence` values are
-  ignored without corrupting state.
+- Sequence handling: duplicate, replayed and overlapping `sequence` values are
+  ignored without corrupting state; out-of-order ones (§4.2) disconnect with
+  `REASON_INVALID_FIELD`.
+- Encoding refuses what the wire cannot represent: a value outside its field's
+  width, a non-finite number, a string over its byte cap, a `fieldMask` bit
+  with no value, a frame over `MAX_FRAME_BYTES`.
 - Every reason code is reachable and produces a clean close in an integration
   test.
 
@@ -481,6 +531,8 @@ Binding, per `CLAUDE.md` §9:
 | Version | Date | Change |
 | ------- | ---- | ------ |
 | 1 | 2026-08-10 | Initial specification. Handshake, input, snapshot, ping, join/leave. Combat (`0x87`) and match state (`0x88`) reserved, not defined. |
+| 1 *(clarification)* | 2026-12-19 | §6: documented the server's transport ceiling (65 536 bytes) and the `1009` close above it. **No version bump.** Nothing a conforming client sends or receives changes: no id, layout, field width, size limit or reason code changed, and a frame that large was already a protocol violation. Recorded so the document matches the server's behaviour (`CLAUDE.md` §7). |
+| 1 *(clarification)* | 2026-12-19 | §3, §4.2, §6, §6.2, §7, §8, §9: **room capacity 8** (Q1) with `REASON_ROOM_FULL` after authentication; HTTP-level refusals (`403` origin, `503` capacity/failure); §4.2 brought into line with §6.2 — out-of-order sequences disconnect, and the cross-message rule is stated precisely (overlap allowed, going backwards not); encoder representability rules. **No version bump:** no id, layout, field width or size limit changed, `REASON_ROOM_FULL` already existed, §6.2 already called out-of-order sequences a violation, and no conforming client's traffic is affected. |
 
 Every future entry states what changed and why. A protocol change without an
 entry here is an incomplete change.

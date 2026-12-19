@@ -1,8 +1,9 @@
 # ARCHITECTURE.md — NULLPOINT
 
-> **Status:** Design document. No implementation exists yet.
-> This describes the intended system. Where a decision is not yet made it is
-> marked **OPEN** and cross-referenced to `PROJECT.md` §6.
+> **Status:** Describes the system as built through Phase 3 (formally complete
+> 2026-12-19), and the intended design of what is not built yet. Sections say
+> which is which. Where a decision is not yet made it is marked **OPEN** and
+> cross-referenced to `PROJECT.md` §6.
 
 ---
 
@@ -71,7 +72,7 @@ NULLPOINT/
 │   │       ├── physics/      Rapier world, colliders, shape queries
 │   │       ├── world/        Arena description and construction
 │   │       ├── character/    Asset loading, bone mapping, IK, weapon pose, clips
-│   │       ├── net/          WebSocket client, prediction, reconciliation (Phase 3)
+│   │       ├── net/          WebSocket client, prediction, reconciliation (Phase 4)
 │   │       ├── entities/     Local view models of replicated entities
 │   │       ├── ui/           HUD, menus, DOM overlay
 │   │       ├── audio/        Web Audio playback (Phase 9)
@@ -79,8 +80,8 @@ NULLPOINT/
 │   │
 │   └── server/               Node.js authoritative server
 │       └── src/
-│           ├── net/          ws server, connection lifecycle, validation
-│           ├── sim/          Rapier world, fixed-tick loop, snapshots
+│           ├── net/          HTTP + ws server, sessions, validation, /health
+│           ├── sim/          Rapier world, clock, fixed-tick loop, server player
 │           ├── rooms/        Room container, player registry
 │           ├── match/        Match rules, scoring, respawn (Phase 6)
 │           ├── persistence/  Firebase Admin, stat writes (Phase 7)
@@ -97,6 +98,7 @@ NULLPOINT/
 ├── tests/
 │   ├── unit/                 Node test runner: protocol, sim, math
 │   ├── integration/          Real server, headless clients, no browser
+│   ├── soak/                 Real-time measurements, run on demand only
 │   ├── e2e/                  Playwright, real browsers
 │   └── fixtures/             Shared test data
 │
@@ -119,11 +121,12 @@ import each other. This is enforced by review, and later by a lint rule.
 both `tsconfig.json` and `vite.config.ts`, rather than being built to `dist`
 first. That keeps hot reload working across the package boundary and removes a
 build step that buys nothing while there is only one consumer. The one-way
-dependency rule is unchanged. Revisit when the server package lands in Phase 3.
+dependency rule is unchanged.
 
-**The `server` package does not exist yet.** Its directories are in place but it
-has no `package.json`, because an empty TypeScript package fails to build. It is
-created in Phase 3.
+The server consumes `shared` the same way: `@nullpoint/shared` is an npm
+workspace package whose `exports` point at its `src/`, and the server runs as
+TypeScript under `node --experimental-strip-types` with no build step. The single
+root `tsconfig.json` type-checks shared, client, server and tests together.
 
 ---
 
@@ -158,7 +161,7 @@ that appears in two files is a bug.
 | `SIM_DT` | `1 / SIM_HZ` s | Fixed timestep, never variable |
 | `SNAPSHOT_HZ` | 20 | Server → client state rate |
 | `INPUT_HZ` | 60 | Client → server input rate |
-| `MAX_PLAYERS_PER_ROOM` | **OPEN (Q1)** | Blocks Phase 4 |
+| `MAX_PLAYERS_PER_ROOM` | 8 | Q1, decided 2026-12-19. Must stay ≤ `MAX_FULL_SNAPSHOT_ENTITIES` (247), the most a FULL snapshot can carry |
 | `PROTOCOL_VERSION` | 1 | See `NETWORK_PROTOCOL.md` |
 
 Phase 1 added two more tables of the same kind: `PLAYER_CONFIG` (speeds,
@@ -411,9 +414,19 @@ where it is drawn is worse than a stationary one.
 
 ### 5.1 Process shape
 
-A single Node.js process hosting an HTTP server (health/status only) with a
-`ws` WebSocket server attached. **OPEN (Q13):** where this process is deployed.
-Firebase Hosting serves static files only and cannot run it.
+A single Node.js process hosting one HTTP server on one port
+(`NULLPOINT_PORT`, default 8080). The `ws` WebSocket server is attached to it
+and takes every upgrade request; every ordinary request goes to the HTTP
+handler, which answers `GET /health` and returns 404 for anything else.
+
+`/health` is JSON — out-of-band diagnostics, which §7 permits — and reports the
+configured and **measured** tick rate, tick count, room count, players,
+connections, last/worst tick duration, simulation time dropped by the catch-up
+clamp, and uptime. Counts and timings only: no ids, names or addresses.
+
+**Deployment (Q13): local only** until Phase 10. Firebase Hosting serves static
+files only and cannot run this process; where it runs for remote play is
+decided in Phase 10.
 
 ### 5.2 The tick loop
 
@@ -431,12 +444,36 @@ The loop is driven by a monotonic clock (`performance.now()`), never by
 `Date.now()`, and never by the arrival of packets. If the process falls behind,
 it clamps the number of catch-up steps rather than spiralling.
 
+**As implemented (Phase 3):**
+
+- **One injected clock.** `server/src/sim/clock.ts` defines `Clock`; the default
+  is `performance.now()`. The tick loop, the rate limits, the handshake and idle
+  timeouts, and every timestamp sent to a client read it, and nothing on the
+  server reads `Date.now()`. Tests inject a `ManualClock` and advance it
+  explicitly, so time-dependent behaviour is tested as logic.
+- **The timer only decides when to look.** A `setInterval` wakes the server
+  about every 8 ms; what happens on a wake is decided by elapsed clock time.
+  Each wake first expires stale connections, then hands elapsed time to
+  `TickLoop`.
+- **`TickLoop` is pure** (`server/src/sim/tickLoop.ts`): told the time and what a
+  step is, it runs whole steps and carries the remainder. Time is accumulated in
+  **ms·Hz** units, in which one step costs exactly 1000. Subtracting a
+  16.666… ms step instead is inexact in binary, so a loop advanced by exactly N
+  steps could run N−1. Catch-up is clamped at 250 ms per wake; the discarded time
+  is counted and reported by `/health`. A clock reading in the past counts as no
+  time passing.
+- **Measured:** 60.015 Hz averaged over 60 s on real timers, every 1 s window
+  within 59.1–60.9 Hz, nothing dropped (`npm run test:soak`).
+
 ### 5.3 Rooms (`rooms/`)
 
 - A **room** owns one Rapier world, one player set, one match state, one tick
   loop budget.
 - Rooms are isolated: no shared mutable state between them.
-- Room capacity is **OPEN (Q1)**. Room discovery is **OPEN (Q14)**.
+- Room capacity is **8** (`MAX_PLAYERS_PER_ROOM`, Q1). The session refuses the
+  ninth authenticated handshake with `REASON_ROOM_FULL`, and `Room.addPlayer`
+  throws as a backstop, so no path grows a room past what a snapshot can carry.
+  Room discovery is **OPEN (Q14)**.
 
 ### 5.4 Trust boundary
 
@@ -452,6 +489,46 @@ Everything from a client is hostile until proven otherwise:
 | Sequence | Input sequence numbers must advance; replays and gaps are dropped. |
 | Time | Client-supplied timestamps are advisory only, clamped to a sane window. |
 | Identity | The `playerId` is the one the server assigned. A client-claimed id is ignored. |
+| Transport | `ws` buffers at most `TRANSPORT_MAX_PAYLOAD_BYTES` (8 × `MAX_FRAME_BYTES`) per message; past that it closes with 1009 without handing the frame over. Per-message compression is off. |
+| Liveness | No `C_HELLO` within 5 s, or no traffic for 10 s after it, closes the connection — judged on the server clock. |
+
+**Validation order.** `NETWORK_PROTOCOL.md` §6 interleaves stateless and
+per-connection checks: type (4), handshake (5), length (6), rate (7), fields
+(8). One `decode` call cannot honour that, because it does not know the
+connection. So `shared/src/protocol/preflight.ts` exposes the header-only
+checks, and `Session.handleFrame` runs framing and type → handshake gate →
+length → rate limit → full decode, in that order. A flood of frames with bad
+fields is therefore charged against the rate limit before its fields are read.
+
+**Admission, before any of the above.** The server handles the HTTP upgrade
+itself (`ws` in `noServer` mode), so these refusals happen before a WebSocket
+exists:
+
+| Check | Rule |
+| ----- | ---- |
+| Origin | A handshake whose `Origin` is not on the allowlist gets HTTP 403. Browsers always send `Origin` and page script cannot forge it, so this is what stops an arbitrary web page — including one DNS-rebound to 127.0.0.1 — from joining. No `Origin` means not a browser; such a client could claim any origin, so it is left to the protocol checks. |
+| Capacity | At `maxConnections` (default 4 × `MAX_PLAYERS_PER_ROOM` = 32) open or upgrading sockets, the next gets HTTP 503. |
+| Host | While bound to loopback, plain HTTP with a `Host` that is not `localhost`, `127.0.0.1` or `[::1]` gets 421 — the DNS-rebinding guard for `/health`. |
+| Failure | After a fail-safe (below), every upgrade gets 503. |
+
+**Fail-safe.** A tick that throws — a server bug, since nothing a client sends
+reaches one — stops the loop, closes every player with
+`REASON_INTERNAL_ERROR`, refuses new connections and makes `/health` answer
+503 with `status: "failed"`. The process stays up, so the failure is visible
+rather than a silent exit.
+
+**Configuration** (`server/src/config/index.ts`): every default is the safe one.
+
+| Setting | Default | To change |
+| ------- | ------- | --------- |
+| Bind host | `127.0.0.1` | `NULLPOINT_HOST` — anything non-loopback exposes the server to the LAN, and is logged as such |
+| Development auth | **off** | `--dev-auth` (what `npm run dev:server` passes) or `NULLPOINT_DEV_AUTH=1`; refused under `NODE_ENV=production` |
+| Allowed origins | `http://localhost:5173`, `http://127.0.0.1:5173`, and the same on 4173 | `NULLPOINT_ALLOWED_ORIGINS`, comma-separated exact `scheme://host:port` |
+| Port | 8080 | `NULLPOINT_PORT` |
+
+With development auth off there is no verifier until Phase 7, so every
+handshake is refused with `REASON_AUTH_FAILED`. That is deliberate: admitting
+anyone without an identity has to be asked for.
 
 The client is never asked "did you hit?" or "where are you?" — it is asked
 "what did you press?".
@@ -602,33 +679,6 @@ order to be walkable is a broken map.
 
 ### 8.6 Protocol implementation (`shared/src/protocol/`)
 
-A map is **data**: geometry, decoration, spawn points, targets and bot
-placements, declared in one module and built by `Arena`. Two exist.
-
-| Map | Purpose |
-| --- | ------- |
-| `MAP01` "Substation" | The first designed combat arena. The game's default. |
-| `TRAINING` | The Phase 1 grey-box and the Phase 2 range, unchanged. |
-
-`TRAINING` is kept because its stairs, ramp, crouch gate, corridor and inside
-corner exist to exercise movement and camera, and the regression suites assert
-against their exact coordinates. Deleting it to make room for a designed map
-would throw that coverage away. `?map=<id>` selects one; an unknown id falls
-back to the default rather than failing to start.
-
-**Gameplay geometry and decoration are separate types.** An `ArenaBox` always
-gets a collider; a `DecorBox` never does. That is a type distinction rather than
-a naming convention, so neither mistake is available: no visible-but-not-solid
-cover, and no invisible collision. It also means the subset the authoritative
-server will need — collision and spawns, no meshes or lights — already exists
-and is explicit, instead of having to be recovered from a scene graph later.
-
-Map geometry is sized from `PLAYER_CONFIG` rather than by eye: stair rise below
-`stepHeight`, tread wider than the capsule diameter, ramp under the slope limit,
-low cover below crouch height. A map that needs the movement system changed in
-order to be walkable is a broken map.
-
-
 Protocol **v1** is implemented, exactly as specified in `NETWORK_PROTOCOL.md`,
 which remains the source of truth. All ten message types encode and decode:
 `C_HELLO`, `C_INPUT`, `C_PING`, `C_LEAVE`, `S_WELCOME`, `S_REJECT`,
@@ -644,6 +694,18 @@ Three properties are deliberate:
   so reordering them silently changes the protocol's behaviour.
 - **Out-of-domain values are rejected, not clamped** (§6.2). Clamping is for
   values the server derives itself.
+
+**Encoding throws on what the wire cannot represent** — an integer outside its
+field's width, a non-finite number, a string over its byte cap, a `fieldMask`
+bit with no value behind it, a frame over `MAX_FRAME_BYTES`. `DataView` would
+otherwise wrap silently (`setUint8(256)` writes 0), producing a frame that looks
+well-formed and is wrong. Domain rules such as reserved bits stay the decoder's,
+so tests can still build a violating frame on purpose.
+
+`preflight.ts` holds the header-only subset of those checks — size, type,
+declared length — so the server can run the per-connection checks between them
+in the documented order (§5.4). `decodeClientMessage` still performs all of
+them itself and stays safe to call alone.
 
 The layer knows nothing of WebSockets, Three.js, Rapier or the DOM. Endianness
 is decided in one place (`cursor.ts`); `DataView` defaults to big-endian, which
@@ -696,6 +758,7 @@ Four layers, each with a distinct job.
 | Unit | Node built-in test runner | `shared/` — protocol codecs, sim step, math | ms |
 | Integration | Node built-in test runner | Real server + scripted socket clients, no browser | seconds |
 | E2E | **Playwright** | Real browsers against a real server | tens of seconds |
+| Soak | Node built-in test runner | Real-time properties on real timers (tick-rate stability) | about a minute |
 | Manual | — | Feel, camera, game juice — the things tests cannot judge | — |
 
 ### Non-negotiables
@@ -705,7 +768,12 @@ Four layers, each with a distinct job.
 - **Multiplayer is tested with two real browser contexts** against a real server
   — one browser cannot prove replication works.
 - **Tests never read the wall clock.** The clock is injected. A test that
-  `sleep`s to wait for a tick is a broken test.
+  `sleep`s to wait for a tick is a broken test. The one deliberate exception is
+  the soak layer, which exists to measure a real-time property; it is run on
+  demand (`npm run test:soak`), never as part of the regular suites, and every
+  property it measures is also proven as logic with an injected clock. The
+  older `netloop` integration tests still pace input with short sleeps; new
+  integration tests drive a `ManualClock` and wait on events.
 - **A bug fix begins with a failing test** that reproduces it.
 - Determinism check: the same input sequence through `shared/sim` produces
   identical state on client and server builds.
@@ -726,13 +794,13 @@ Four layers, each with a distinct job.
 | ------- | ------ |
 | Language | TypeScript, strict, across all packages |
 | Client bundler | Vite |
-| Server build | `tsc` to ESM; run directly under Node |
+| Server build | None: TypeScript run directly by `node --experimental-strip-types`, type-checked by the root `tsc --noEmit` |
 | Module system | ESM everywhere |
 | Workspaces | npm workspaces |
 | Versions | Exact-pinned in `package.json`; lockfile committed |
 
-Nothing here is installed yet. Toolchain setup is **Phase 1** and does not begin
-until the developer says so.
+All of the above is installed and in use since Phase 1; the server joined the
+workspace in Phase 3. Versions are pinned exactly in each `package.json`.
 
 ---
 

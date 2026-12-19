@@ -10,7 +10,12 @@ developer, built for entertainment.
 > combat sandbox: moving targets, a training bot that
 > chases and shoots back, and player health with death and respawn. The real
 > rigged humanoid has full generated locomotion — idle, walk, run, sprint,
-> crouch, jump, fall and landing. No multiplayer and no Firebase yet.
+> crouch, jump, fall and landing.
+>
+> **Phase 3 (Server Core & Transport) was formally completed on 2026-12-19:** an authoritative Node
+> server accepts WebSocket connections, validates every frame, simulates
+> movement at a fixed 60 Hz and broadcasts snapshots. The browser client does
+> not connect to it yet — that is Phase 4. No Firebase yet.
 > See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ---
@@ -19,12 +24,23 @@ developer, built for entertainment.
 
 ```
 npm run dev          # client dev server (Vite)
-npm run dev:server   # authoritative game server — foundation only, see below
+npm run dev:server   # authoritative game server, ws://127.0.0.1:8080
 ```
 
-The game server currently validates the shared map data and exits its startup
-path; it does **not** listen on a socket or simulate anything yet. Multiplayer
-transport and simulation are Session B of Phase 5.
+The game server listens on `NULLPOINT_PORT` (default 8080) for both WebSocket
+connections and `GET /health`, a JSON report of tick rate, room count, players
+and uptime. A room holds at most 8 players.
+
+Its defaults are the safe ones; each relaxation is an explicit setting:
+
+| Setting | Default | To change |
+| ------- | ------- | --------- |
+| Interface | `127.0.0.1` — this machine only | `NULLPOINT_HOST=0.0.0.0` for LAN play (logged as exposed) |
+| Development auth (any non-empty token) | **off** | `npm run dev:server` passes `--dev-auth`; or `NULLPOINT_DEV_AUTH=1`. Refused under `NODE_ENV=production` |
+| Browser origins | the Vite dev server and `vite preview` on localhost | `NULLPOINT_ALLOWED_ORIGINS`, comma-separated, e.g. `http://192.168.1.10:5173` |
+
+Firebase verification replaces development auth in Phase 7. Local only for now;
+TLS and hosting are Phase 10.
 
 ## Maps
 
@@ -65,7 +81,7 @@ packages/client    Browser: Three.js rendering, input, prediction
 packages/server    Node.js: authoritative Rapier simulation, WebSocket transport
 assets/            Source art (committed) and built runtime assets (ignored)
 tools/             Asset pipeline
-tests/             unit · integration · e2e
+tests/             unit · integration · soak · e2e
 docs/adr/          Architecture Decision Records
 ```
 
@@ -93,7 +109,10 @@ npm run dev          # http://localhost:5173
 | `npm run preview` | Serve the production bundle |
 | `npm run typecheck` | `tsc --noEmit` across every package |
 | `npm test` | Unit tests (Node's built-in runner) |
+| `npm run test:integration` | Real server and real sockets, on an injected clock |
+| `npm run test:soak` | 60 s real-time tick-rate measurement (not part of the regular suites) |
 | `npm run test:e2e` | Playwright end-to-end tests |
+| `npm run dev:server` | Authoritative game server on port 8080 |
 
 Playwright needs its browser once: `npx playwright install chromium`.
 

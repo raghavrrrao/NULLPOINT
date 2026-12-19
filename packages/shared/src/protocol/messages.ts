@@ -133,7 +133,13 @@ export type ProtocolMessage = ClientMessage | ServerMessage;
 export interface DecodeFailure {
   readonly ok: false;
   readonly reason: ReasonCode;
-  /** Developer-facing description. Never sent to a client verbatim. */
+  /**
+   * Developer-facing description, written by the decoder. It may quote a
+   * number from the frame (a type id, a length, a version) but never client
+   * text. The server forwards it as `S_REJECT.detail` (truncated to
+   * that field's 256 bytes), which §5.2 defines as diagnostics for the
+   * developer console; clients act on the reason code only.
+   */
   readonly detail: string;
 }
 

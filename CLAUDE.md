@@ -153,7 +153,8 @@ Canonical documents — keep them in sync, never let them contradict each other:
 
 ## 10. Git
 
-- `main` stays working. Feature work happens on branches.
+- `master` stays working — it is the repository's default and only long-lived
+  branch, tracking `origin/master`. Feature work happens on branches.
 - Commit messages: `type(scope): summary` — e.g. `feat(net): add snapshot delta`.
 - **Do not commit or push unless the developer asks.**
 - Never commit secrets, service-account keys, `.env` files, or Firebase Admin

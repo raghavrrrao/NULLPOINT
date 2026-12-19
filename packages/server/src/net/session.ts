@@ -3,15 +3,21 @@ import {
   LIMITS,
   PROTOCOL_VERSION,
   ReasonCode,
+  SIM_HZ,
+  SNAPSHOT_HZ,
   ServerMessageType,
+  checkClientFrameLength,
   closeCodeFor,
   decodeClientMessage,
   encodeServerMessage,
-  type ClientMessage,
+  preflightClientFrame,
   type ServerMessage,
 } from "@nullpoint/shared";
 
 import type { Room } from "../rooms/Room.ts";
+
+/** RFC 6455 "normal closure". */
+export const NORMAL_CLOSURE = 1000;
 
 /**
  * One client connection's protocol state.
@@ -69,6 +75,8 @@ export class Session {
   private playerId = 0;
   private handshakeComplete = false;
   private rejectedInputs = 0;
+  /** Newest `sequence` any `C_INPUT` on this connection has carried. */
+  private newestSequence = 0;
 
   private readonly limits: {
     hello: RateLimit;
@@ -105,8 +113,44 @@ export class Session {
     return this.rejectedInputs;
   }
 
-  /** Handles one binary frame. Never throws. */
+  /**
+   * Handles one binary frame (§6 step 1, binary-ness, is the transport's).
+   *
+   * The checks run in exactly the §6 order — framing, type, handshake, length,
+   * rate, fields — because the reason code a client receives is decided by which
+   * check fires first. The header-only checks run before the full decode so the
+   * per-connection ones (handshake, rate) can sit between them where §6 puts
+   * them.
+   */
   handleFrame(bytes: Uint8Array, nowMs: number, serverTimeMs: number): SessionAction {
+    // Steps 2–4: size, non-empty, known client→server type.
+    const preflight = preflightClientFrame(bytes);
+    if (!preflight.ok) return this.reject(preflight.reason, preflight.detail);
+    const type = preflight.message;
+
+    // Step 5: nothing but a handshake is accepted before one has completed —
+    // and, per §3, a second handshake is never accepted after one.
+    if (!this.handshakeComplete && type !== ClientMessageType.Hello) {
+      return this.reject(ReasonCode.ProtocolError, "message before handshake");
+    }
+    if (this.handshakeComplete && type === ClientMessageType.Hello) {
+      return this.reject(ReasonCode.ProtocolError, "second handshake");
+    }
+
+    // Step 6: the length matches what the type declares.
+    const length = checkClientFrameLength(type, bytes);
+    if (!length.ok) {
+      this.rejectedInputs += 1;
+      return this.reject(length.reason, length.detail);
+    }
+
+    // Step 7: charged before the fields are interpreted, so a flood of frames
+    // with bad fields still costs tokens and is cut off as a flood.
+    if (!this.allow(type, nowMs)) {
+      return this.reject(ReasonCode.RateLimited, `rate limit for type 0x${type.toString(16)}`);
+    }
+
+    // Step 8: field domains — the full decode.
     const decoded = decodeClientMessage(bytes);
     if (!decoded.ok) {
       if (decoded.reason === ReasonCode.InvalidField || decoded.reason === ReasonCode.BadLength) {
@@ -116,19 +160,6 @@ export class Session {
     }
 
     const message = decoded.message;
-
-    // §6 step 5: nothing but a handshake is accepted before one has completed.
-    if (!this.handshakeComplete && message.type !== ClientMessageType.Hello) {
-      return this.reject(ReasonCode.ProtocolError, "message before handshake");
-    }
-    if (this.handshakeComplete && message.type === ClientMessageType.Hello) {
-      return this.reject(ReasonCode.ProtocolError, "second handshake");
-    }
-
-    if (!this.allow(message, nowMs)) {
-      return this.reject(ReasonCode.RateLimited, `rate limit for type 0x${message.type.toString(16)}`);
-    }
-
     switch (message.type) {
       case ClientMessageType.Hello:
         return this.handleHello(message.idToken, serverTimeMs);
@@ -139,6 +170,20 @@ export class Session {
           this.rejectedInputs += 1;
           return this.reject(ReasonCode.InvalidField, "ackSnapshotTick is in the future");
         }
+        // §4.2 / §6.2: sequences only move forward. Within a message the decoder
+        // has already enforced that. Across messages, *overlap* is normal — each
+        // message repeats recent commands — so the rule is that a message's
+        // newest command may not be older than the newest already received. Over
+        // an ordered transport a conforming client can never violate it.
+        const newest = message.commands[message.commands.length - 1]?.sequence ?? 0;
+        if (newest < this.newestSequence) {
+          this.rejectedInputs += 1;
+          return this.reject(
+            ReasonCode.InvalidField,
+            `sequence ${newest} is older than ${this.newestSequence} already received`,
+          );
+        }
+        this.newestSequence = newest;
         this.room.enqueueInput(this.playerId, message.commands);
         return NOTHING;
       }
@@ -156,12 +201,14 @@ export class Session {
 
       case ClientMessageType.Leave:
         this.hooks.onLeave(ReasonCode.Normal);
-        return { send: [], close: { code: closeCodeFor(ReasonCode.Normal), reason: ReasonCode.Normal } };
+        // §3 and §4.4: a graceful leave closes with the standard 1000, not the
+        // 4000-range code that signals the server refused something.
+        return { send: [], close: { code: NORMAL_CLOSURE, reason: ReasonCode.Normal } };
     }
   }
 
-  private allow(message: ClientMessage, nowMs: number): boolean {
-    switch (message.type) {
+  private allow(type: ClientMessageType, nowMs: number): boolean {
+    switch (type) {
       case ClientMessageType.Hello:
         return this.limits.hello.take(nowMs);
       case ClientMessageType.Input:
@@ -189,6 +236,11 @@ export class Session {
     if (idToken.length === 0 || idToken.length > LIMITS.idTokenMaxBytes) {
       return this.reject(ReasonCode.AuthFailed, "malformed development token");
     }
+    // Capacity is checked only once the client has authenticated, so an
+    // anonymous connection learns nothing about the room.
+    if (this.room.isFull) {
+      return this.reject(ReasonCode.RoomFull, "room is full");
+    }
 
     // Throwaway identity. A real display name comes from a verified token.
     const displayName = `dev-${idToken.slice(0, 8)}`;
@@ -203,8 +255,8 @@ export class Session {
           playerId: this.playerId,
           serverTimeMs,
           currentTick: this.room.tick,
-          simHz: 60,
-          snapshotHz: 20,
+          simHz: SIM_HZ,
+          snapshotHz: SNAPSHOT_HZ,
         }),
       ],
     };
@@ -215,7 +267,7 @@ export class Session {
     const frames: Uint8Array[] = [];
     try {
       frames.push(
-        encodeServerMessage({ type: ServerMessageType.Reject, reasonCode: reason, detail: detail.slice(0, 200) }),
+        encodeServerMessage({ type: ServerMessageType.Reject, reasonCode: reason, detail: fitUtf8(detail, LIMITS.detailMaxBytes) }),
       );
     } catch {
       // Encoding a rejection must never itself break the close path.
@@ -228,4 +280,23 @@ export class Session {
   static frame(message: ServerMessage): Uint8Array {
     return encodeServerMessage(message);
   }
+}
+
+/**
+ * Truncates to at most `maxBytes` of UTF-8 without splitting a character, so a
+ * diagnostic detail can never overflow its field (and so be dropped by the
+ * encoder's range check along with the rejection it explains).
+ */
+function fitUtf8(text: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= maxBytes) return text;
+  let out = "";
+  let used = 0;
+  for (const char of text) {
+    const size = encoder.encode(char).length;
+    if (used + size > maxBytes) break;
+    out += char;
+    used += size;
+  }
+  return out;
 }

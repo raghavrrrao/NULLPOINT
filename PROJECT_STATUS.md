@@ -1,28 +1,25 @@
 # PROJECT_STATUS.md — NULLPOINT
 
-**Last updated:** 2026-08-10
-**Current phase:** Phase 5 Session A — Multiplayer Foundation ✅ **complete**
-Sessions B–D (transport, simulation, prediction, combat) ⛔ **not started**
-**Next phase:** ⛔ **none started — awaiting explicit go-ahead.** See the
-numbering note below: the developer used "Phase 3" for character integration,
-which collides with the roadmap's Phase 3 (Server Core & Transport). That phase
-is untouched and still not started.
+**Last updated:** 2026-12-19
+**Current phase:** Phase 3 — Server Core & Transport ✅ **formally complete**
+(Sessions A–D, 2026-08-11 to 2026-12-19)
+**Next phase:** Phase 4 — Networked Movement ⛔ **not started — awaiting explicit
+go-ahead.** No longer blocked: Q1 was answered on 2026-12-19 (8 players).
+
+> **Phase naming (Q23, decided 2026-12-19).** The roadmap's **Phases 1–10 are
+> the only phase numbers.** A *session* is a subdivision of a phase, never a
+> phase of its own. Work the developer's briefs labelled "Phase 3", "Phase 3B",
+> "Phase 3.5" and "Phase 4" — character, locomotion, camera, Map 01 — is
+> recorded below as **interim work** between Phases 2 and 3: it is complete,
+> but it does not count as, or toward, any roadmap phase. What was called
+> "Phase 5 Session A" and "Session B" was Phase 3 work and is recorded as
+> **Phase 3 Sessions A and B**.
 
 > **Phases 1 and 2 were redefined by the developer** on 2026-08-10. Phase 1 now
 > means "first playable single-player third-person prototype", merging the
 > original Phase 1 (Toolchain & Workspace) with the original Phase 2 (Client
 > Sandbox). Phase 2 now means "first playable single-player combat". Phases 3–10
-> keep their original numbering and scope, so the later Phase 5 (networked,
-> server-authoritative combat) still stands — Phase 2 is its single-player
-> foundation, not a replacement.
-
-> **Numbering collision, unresolved (2026-08-10).** The developer directed a
-> "Phase 3: Real Character Integration". The roadmap below already assigns
-> Phase 3 to Server Core & Transport. The character work is recorded under its
-> own heading, **out of roadmap order**, and no roadmap phase has been
-> renumbered — renumbering would invalidate 60-odd cross-references across the
-> canonical documents, and how to resolve it is the developer's call, not an
-> assumption to be made here. Recorded as **Q23** in `PROJECT.md` §6.
+> keep their original numbering and scope.
 
 > Per `CLAUDE.md` §2: **no phase begins until the developer explicitly says to
 > start it.** A phase is complete only when *every* exit criterion is true.
@@ -37,13 +34,12 @@ is untouched and still not started.
 | 0 | Foundation & Documentation | ✅ Complete |
 | 1 | Toolchain & First Playable Third-Person Prototype | ✅ Complete |
 | 2 | First Playable Combat (single-player) | ✅ Complete |
-| — | Real Character Integration *(out of roadmap order — see note above)* | ✅ Complete |
-| — | Natural TPP Locomotion + Combat Sandbox *(out of roadmap order)* | ✅ Complete |
-| — | Camera & Mouse-Look Stabilisation *(out of roadmap order)* | ✅ Complete |
-| — | Map 01 — Playable Combat Map *(out of roadmap order)* | ✅ Complete |
-| — | Phase 5 Session A — Multiplayer Foundation | ✅ Complete |
-| 3 | Server Core & Transport | ⛔ Not started |
-| 4 | Networked Movement — **first playable multiplayer** | ⛔ Not started |
+| — | *Interim:* Real Character Integration | ✅ Complete |
+| — | *Interim:* Natural TPP Locomotion + Combat Sandbox | ✅ Complete |
+| — | *Interim:* Camera & Mouse-Look Stabilisation | ✅ Complete |
+| — | *Interim:* Map 01 — Playable Combat Map | ✅ Complete |
+| 3 | Server Core & Transport — Sessions A, B, C, D | ✅ Complete |
+| 4 | Networked Movement — **first playable multiplayer** | ⛔ Not started *(server half partly built ahead — see Phase 4)* |
 | 5 | Combat | ⛔ Not started |
 | 6 | Match Flow | ⛔ Not started |
 | 7 | Firebase Identity & Persistence | ⛔ Not started |
@@ -86,10 +82,10 @@ The directory was not bare. It already contained:
 **Nothing has been committed or pushed** — commits happen only when the
 developer asks (`CLAUDE.md` §10).
 
-> **Discrepancy to resolve:** `CLAUDE.md` §10 says "`main` stays working", but
-> the repository's default branch is `master` and the remote tracks
-> `origin/master`. One of the two must change. **Awaiting the developer's
-> decision** — no branch was renamed.
+> **Discrepancy — resolved 2026-12-19 (Q22).** `CLAUDE.md` §10 said "`main`
+> stays working", but the repository's only branch is `master`, which is also
+> the remote's default. `master` is canonical; `CLAUDE.md` was corrected. No
+> branch was renamed and the remote was not changed.
 
 **Exit criteria** — all met
 
@@ -118,8 +114,8 @@ Phase 1 brief.
 ### Delivered — toolchain
 
 - npm workspaces: `@nullpoint/shared`, `@nullpoint/client`. The `server`
-  package is intentionally **not** created yet — it has no code until Phase 3,
-  and an empty package breaks `tsc --build`.
+  package was intentionally **not** created yet — it had no code until Phase 3,
+  and an empty package breaks `tsc --build`. *(Created in Phase 3 Session A.)*
 - TypeScript strict with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`,
   `noImplicitOverride`, plus `noUnusedLocals`, `noUnusedParameters` and
   `verbatimModuleSyntax`. Zero `any`, zero non-null assertions.
@@ -186,8 +182,9 @@ Recorded rather than silently absorbed:
 
 1. **No TypeScript project references.** A single root `tsconfig.json` covers all
    packages. Project references need each package to emit declarations, which is
-   pointless while `shared` is consumed as source. Revisit in Phase 3 when the
-   server package lands.
+   pointless while `shared` is consumed as source. *Revisited in Phase 3: still
+   unnecessary — the server also runs `shared` as source, and the root
+   `tsconfig.json` now includes `packages/server/src`.*
 2. **`shared` is consumed through a path alias, not a built package.** Vite and
    `tsc` both map `@nullpoint/shared` to `packages/shared/src`. Keeps HMR working
    across the boundary and removes a build step; the one-way dependency rule is
@@ -195,8 +192,8 @@ Recorded rather than silently absorbed:
 3. **Three client directories added** beyond those listed in `ARCHITECTURE.md` §2:
    `character/` (rig, clips, asset loading, animation control), `physics/`
    (Rapier world and queries) and `world/` (arena data and construction).
-   `net/` and `audio/` remain empty, awaiting Phases 3 and 9.
-4. **The `server` package is not scaffolded.** See above.
+   `net/` and `audio/` remain empty, awaiting Phases 4 and 9.
+4. **The `server` package is not scaffolded.** See above. *(Resolved in Phase 3.)*
 
 ### Camera collision — fixed after manual testing (2026-08-10)
 
@@ -445,12 +442,11 @@ bones without the weapon system knowing anything about placeholder geometry.
 
 ---
 
-## Real Character Integration ✅
+## Interim work — Real Character Integration ✅
 
-**Directed by the developer on 2026-08-10 as "Phase 3".** Out of roadmap order —
-see the numbering note at the top of this file. It does not begin, replace or
-partially deliver the roadmap's Phase 3 (Server Core & Transport) below, and it
-touches nothing networked.
+**Interim work, not a roadmap phase** (Q23). The developer's brief of 2026-08-10
+called it "Phase 3"; it is unrelated to the roadmap's Phase 3 (Server Core &
+Transport) and touches nothing networked.
 
 **Goal:** replace the procedural mannequin with a real rigged humanoid, driving
 it through the existing camera, movement, weapon and IK systems rather than
@@ -579,11 +575,10 @@ with the placeholder.
 
 ---
 
-## Natural TPP Locomotion + Combat Sandbox ✅
+## Interim work — Natural TPP Locomotion + Combat Sandbox ✅
 
-**Directed by the developer on 2026-08-10 as "Phase 3B".** Out of roadmap order,
-like the character integration above; the roadmap's Phase 3 (Server Core &
-Transport) is still untouched and still not started. Nothing here is networked.
+**Interim work, not a roadmap phase** (Q23). The developer's brief of 2026-08-10
+called it "Phase 3B". Nothing here is networked.
 
 **Goal:** make the third-person character actually move like one, then give it
 something to fight.
@@ -721,8 +716,8 @@ Unit total 110, up from 98.
   Retargeted clips compose bind orientation with the authored one, so on the
   Quaternius rig a forward fold read as a *positive* local x. It now measures the
   spine→chest direction in character space, which is the same measurement on any
-  rig. This is what the Phase 3 crouch-spine regression was really reporting.
-- **The Phase 3 crouch-spine test now passes**, since the crouch clip exists.
+  rig. This is what the character-integration crouch-spine regression was really reporting.
+- **The character-integration crouch-spine test now passes**, since the crouch clip exists.
 
 ### Known limitations
 
@@ -743,10 +738,10 @@ Unit total 110, up from 98.
 
 ---
 
-## Camera & Mouse-Look Stabilisation ✅
+## Interim work — Camera & Mouse-Look Stabilisation ✅
 
-**Directed by the developer on 2026-08-11 as "Phase 3.5".** Out of roadmap order,
-like the two before it. Nothing networked; no map work.
+**Interim work, not a roadmap phase** (Q23). The developer's brief of 2026-08-11
+called it "Phase 3.5". Nothing networked; no map work.
 
 **Goal:** lock down third-person mouse-look before the environment and
 multiplayer phases build on it. Specifically: unlimited, continuous horizontal
@@ -849,10 +844,11 @@ backpedal, strafe.
 
 ---
 
-## Map 01 — Playable Combat Map ✅
+## Interim work — Map 01 — Playable Combat Map ✅
 
-**Directed by the developer on 2026-08-11 as "Phase 4".** Out of roadmap order.
-Nothing networked.
+**Interim work, not a roadmap phase** (Q23). The developer's brief of 2026-08-11
+called it "Phase 4"; it is unrelated to the roadmap's Phase 4 (Networked
+Movement). Nothing networked.
 
 ### The one architectural decision
 
@@ -952,12 +948,68 @@ death and respawn, and a frame-rate/draw-call floor.
 
 ---
 
-## Phase 5 Session A — Multiplayer Foundation ✅
+## Phase 3 — Server Core & Transport ✅
 
-**Directed by the developer on 2026-08-11.** Foundation only: no transport, no
-simulation, no prediction, no multiplayer combat. Those are Sessions B–D.
+**Goal:** A server that accepts connections, validates ruthlessly, and ticks.
 
-### Why this session existed
+**Formally completed 2026-12-19**, across four sessions. Every exit criterion below is
+met, with the evidence beside it. Q13 was answered by the developer on
+2026-12-19: **local-only** deployment, so TLS and a reverse proxy are not in
+scope here and move to Phase 10.
+
+**Scope**
+
+- Node HTTP server + `ws`, room container, connection lifecycle.
+- `shared/src/protocol` — encoders and decoders for `C_HELLO`, `C_INPUT`,
+  `C_PING`, `C_LEAVE`, `S_WELCOME`, `S_REJECT`, `S_PONG`.
+- Fixed-tick loop at `SIM_HZ`, monotonic clock, clamped catch-up.
+- Full validation pipeline and every reason code from `NETWORK_PROTOCOL.md` §6–7.
+- Per-type token-bucket rate limiting.
+
+**Deferred-auth note (deliberate, not an oversight):** `C_HELLO` carries
+`idToken` from Phase 3, but **verification against the Firebase Admin SDK lands
+in Phase 7**. Until then the server runs in an explicit development auth mode
+that accepts any non-empty token and assigns a throwaway identity. This mode is
+gated behind `NULLPOINT_DEV_AUTH` (on unless set to `0`), is refused when the
+server starts with `NODE_ENV=production`, and is removed as a valid path at
+Phase 7. `REASON_AUTH_FAILED` exists and is exercised from Phase 3.
+
+### Exit criteria — all met
+
+- [x] **A client can connect, handshake, and receive `S_WELCOME`.**
+      `netloop.test.ts` › connection lifecycle.
+- [x] **Version mismatch, oversized frame, unknown id, bad length, reserved bits
+      set, and rate-limit breach each produce the correct reason code and a clean
+      close**, one integration test per code: `netloop.test.ts` (2, 3, 5) and
+      `transport.test.ts` (6, 4, 7). `transport.test.ts` also covers 0, 1, 8, 9,
+      10, 11 and 12, and 14 through the fail-safe test, so every code reachable
+      in this phase is exercised. 13 (`KICKED`) has no kick feature yet. No client
+      input produces 14 (`INTERNAL_ERROR`) — the fuzz tests assert exactly that.
+- [x] **No malformed input can crash the server.** `session.test.ts` feeds 20 000
+      seeded random frames, half after a handshake, plus 2 000 well-formed inputs
+      carrying random fields: none throws, every close has a documented reason,
+      none is `INTERNAL_ERROR`, every frame the server sends decodes, and no player
+      leaks. `transport.test.ts` sends random bytes on 400 real connections, then
+      admits a new player.
+- [x] **Round-trip encode/decode unit tests exist for every implemented message
+      type.** `protocol.test.ts`, 61 tests, including literal byte layouts.
+- [x] **The tick loop holds `SIM_HZ` ±1 Hz over 60 seconds under an idle load.**
+      As logic: `tickLoop.test.ts`, 60 simulated seconds of 1–30 ms jittered
+      wake-ups, total within one tick of 3600 and every 1 s window within ±1 Hz.
+      On real timers: `npm run test:soak` — **3644 ticks in 60.718 s =
+      60.015 Hz**, all 60 one-second samples 59.10–60.85 Hz, 0 ms dropped, one
+      connected player.
+- [x] **The server exposes a health endpoint returning tick rate, room count and
+      uptime.** `GET /health` on the game port. Covered by `transport.test.ts`,
+      and checked against the real entry point (`npm run dev:server`): 59.92 Hz
+      measured, 404 for other paths.
+
+### Session A — Foundation ✅
+
+*Directed 2026-08-11. Recorded until 2026-12-19 as "Phase 5 Session A"; renamed
+per Q23.* Foundation only: no transport, no simulation.
+
+#### Why this session existed
 
 Inspection found two structural blockers, neither of which was a protocol
 conflict:
@@ -973,7 +1025,7 @@ conflict:
 `shared/src/protocol/` was empty — so there was nothing to conflict with, and no
 version bump or protocol invention was needed.
 
-### Delivered
+#### Delivered
 
 **Gameplay geometry moved to `shared/src/map/`.** `MAP01` and `TRAINING` each
 now have an authoritative half (collision boxes, spawns, bounds, metrics) in
@@ -999,7 +1051,7 @@ TRAINING: 36 colliders, 1 spawns — ready
 little-endian, with the documented validation order and reason codes. Decoding
 never throws; every failure is a `DecodeFailure` value.
 
-### Verified
+#### Verified
 
 - **61 new protocol tests**: round trips (including boundary, zero, maximum and
   negative values, multi-byte UTF-8, the ±π yaw seam), every documented
@@ -1009,54 +1061,183 @@ never throws; every failure is a `DecodeFailure` value.
   `client → server`, and shared imports neither. The only matches for "Three" or
   "Rapier" in shared are comments.
 
-### Known limitations / blockers for Session B
+### Session B — Transport and authoritative movement ✅
 
-- The server does not listen, tick or simulate. By design.
-- Targets and bots remain client-side and are **not** in shared, so they are not
-  yet server-authoritative. Fine for now; Session C must decide whether combat
-  targets become server entities.
-- `stepCharacterMovement` is already pure and shared, so it is server-ready, but
-  the client couples it to Rapier inside `Player`. Session B needs an equivalent
-  server-side character controller — the shared movement itself does not need to
-  change.
-- Development auth mode is gated behind `NULLPOINT_DEV_AUTH` and refuses to run
-  under `NODE_ENV=production`, per `NETWORK_PROTOCOL.md` §4.1. Real Firebase
-  verification is still Phase 7.
+*Committed 2026-08-11 in `7bbd369`, but not recorded here at the time; recorded
+retroactively on 2026-12-19 from the code and its tests.* It delivered most of
+this phase's transport, plus some server-side Phase 4 scope ahead of order
+(noted under Phase 4).
 
----
+- **`GameServer`** (`net/gameServer.ts`): `ws` transport, connection lifecycle,
+  idempotent teardown from close, error and rejection paths, `S_PLAYER_JOIN` /
+  `S_PLAYER_LEAVE` broadcast, clean shutdown with `REASON_SERVER_SHUTDOWN`.
+- **`Session`** (`net/session.ts`): per-connection protocol state, the §6.1 token
+  buckets, the handshake under development auth, `S_PONG` echo. Transport-agnostic:
+  bytes in, frames and a close decision out.
+- **`Room`** (`rooms/Room.ts`): the fixed tick; at most one command per player per
+  tick; commands at or below the last applied sequence dropped as redundant; the
+  queue capped at 16 so a burst cannot bank movement; FULL snapshots at 20 Hz
+  with a per-recipient `ackInputSequence`; round-robin spawns (temporary — Q2/Q8).
+- **`ServerPlayer` / `ServerWorld`** (`sim/`): a Rapier kinematic capsule driven
+  by the **shared** `stepCharacterMovement`, built from the shared map geometry.
+  The character-controller settings match the client's exactly — every value
+  comes from `PLAYER_CONFIG` — but the six configuration calls are written in
+  both `server/src/sim/world.ts` and `client/src/physics/PhysicsWorld.ts`.
+- **18 integration tests** (`tests/integration/netloop.test.ts`) over a real
+  socket: lifecycle, authoritative movement, validation, snapshots, disconnect.
 
-## Phase 3 — Server Core & Transport ⛔
+### Session C — Completion ✅
 
-**Goal:** A server that accepts connections, validates ruthlessly, and ticks.
+*Directed 2026-12-19.* Closed the remaining exit criteria and the gaps between
+the code and `NETWORK_PROTOCOL.md`.
 
-**Blocked on:** **Q13** (where the server runs) — needed to know whether TLS and
-a reverse proxy are in scope for this phase.
+**Dependency clean-up.** `jolt-physics` 1.1.2 — installed into the client and
+server workspaces, uncommitted, imported nowhere, and not on `CLAUDE.md` §4's
+approved list — was uninstalled. The lockfile and both manifests are
+byte-identical to their committed versions. Rapier remains the only physics
+engine.
 
-**Scope**
+**Clock.** `Date.now()` is gone from the server. One injected `Clock`
+(`sim/clock.ts`, default `performance.now()`) drives the tick loop, rate limits,
+timeouts and wire timestamps. The accumulator moved into a pure, unit-tested
+`TickLoop` that counts in ms·Hz units, so 60 Hz steps are exact
+(`ARCHITECTURE.md` §5.2).
 
-- Node HTTP server + `ws`, room container, connection lifecycle.
-- `shared/src/protocol` — encoders and decoders for `C_HELLO`, `C_INPUT`,
-  `C_PING`, `C_LEAVE`, `S_WELCOME`, `S_REJECT`, `S_PONG`.
-- Fixed-tick loop at `SIM_HZ`, monotonic clock, clamped catch-up.
-- Full validation pipeline and every reason code from `NETWORK_PROTOCOL.md` §6–7.
-- Per-type token-bucket rate limiting.
+**Health endpoint.** The WebSocket server now attaches to a plain `node:http`
+server on the same port, which answers `GET /health` with JSON — no new
+dependency.
 
-**Deferred-auth note (deliberate, not an oversight):** `C_HELLO` carries
-`idToken` from Phase 3, but **verification against the Firebase Admin SDK lands
-in Phase 7**. Until then the server runs in an explicit development auth mode
-that accepts a local dev token and assigns a throwaway identity. This mode is
-gated behind an environment flag, is refused when the server starts in
-production mode, and is removed as a valid path at Phase 7. `REASON_AUTH_FAILED`
-exists and is exercised from Phase 3.
+**Protocol conformance — four gaps found and fixed:**
 
-**Exit criteria**
+1. **Validation ran out of the documented order.** The session fully decoded
+   (length *and* fields) before checking the handshake and the rate limit, so a
+   malformed frame before the handshake got `BAD_LENGTH` instead of §6's
+   `PROTOCOL_ERROR`, and a flood of bad frames was never charged to its bucket.
+   New `shared/src/protocol/preflight.ts` exposes the header-only checks, and the
+   session now runs §6 steps 2–8 in order.
+2. **No transport ceiling.** `ws` defaults to buffering 100 MiB per message, so
+   one frame could cost that much memory before §6 step 2. Capped at 64 KiB;
+   between 8 KiB and 64 KiB the documented `S_REJECT` + 4006 still applies,
+   above it `ws` closes with 1009. Documented in `NETWORK_PROTOCOL.md` §6 as a
+   clarification, with no version bump — nothing a conforming client sends or
+   receives changed.
+3. **No idle timeout.** §3's 10 s `REASON_TIMEOUT` was not implemented. It now
+   is, and the handshake timeout moved from a `setTimeout` per connection to the
+   same clock-judged check, so both are testable on injected time.
+4. **`C_LEAVE` closed with 4000.** §3 and §4.4 specify the standard 1000.
 
-- [ ] A client can connect, handshake, and receive `S_WELCOME`.
-- [ ] Version mismatch, oversized frame, unknown id, bad length, reserved bits set, and rate-limit breach each produce the correct reason code and a clean close — proven by integration tests, one per code.
-- [ ] No malformed input can crash the server. A fuzz test of random bytes leaves it running.
-- [ ] Round-trip encode/decode unit tests exist for every implemented message type.
-- [ ] The tick loop holds `SIM_HZ` ±1 Hz over 60 seconds under an idle load.
-- [ ] Server exposes a health endpoint returning tick rate, room count and uptime.
+Also: the handshake reports `SIM_HZ` / `SNAPSHOT_HZ` from the constants rather
+than literal `60` / `20`, and the root `tsconfig.json` now includes
+`packages/server/src` — previously only server files reachable from a test were
+type-checked, so `index.ts` and `config/` never were.
+
+**Tests added**
+
+| Suite | Count | What |
+| ----- | ----- | ---- |
+| `tests/unit/tickLoop.test.ts` | 9 | Tick rate over 60 s, jitter, remainder carry, catch-up clamp, backwards clock |
+| `tests/integration/session.test.ts` | 23 | Preflight checks, §6 order, every rate limit on injected time, fuzzing |
+| `tests/integration/transport.test.ts` | 19 | Real sockets on a `ManualClock`: sizes, rate limits, reason codes, timeouts, socket fuzzing, health, shutdown |
+| `tests/soak/tickRate.soak.test.ts` | 1 | 60 s real-time tick rate (`npm run test:soak`, not in the regular suites) |
+
+Totals: **180 unit, 60 integration, 1 soak** — all passing. Typecheck clean.
+Playwright was not run: the client is unchanged in this phase.
+
+**Security review** (`security-reviewer` skill, static, against the trust
+boundary): the validation path, compression setting, payload cap, bounded queues
+and fuzz results were found sound. Nine findings were recorded and left for the
+developer's decision; **Session D resolved them** — outcomes in the table
+there.
+
+### Session D — Security hardening ✅
+
+*Directed 2026-12-19, approving every Session C finding.* Closes them, settles
+Q1, and finishes the move of the older tests onto the injected clock.
+
+**Q1 answered: 8 players per match.** `MAX_PLAYERS_PER_ROOM = 8` in
+`shared/src/constants/sim.ts`. The session refuses the ninth *authenticated*
+handshake with `REASON_ROOM_FULL` — capacity is checked after authentication,
+so an anonymous client learns nothing — and `Room.addPlayer` throws as a
+backstop. `MAX_FULL_SNAPSHOT_ENTITIES` (247), derived from the frame size, is the
+wire format's own ceiling; a unit test holds the room limit beneath it.
+
+**Encoder range validation.** `ByteWriter` now refuses any integer outside its
+field's width, non-finite or float32-overflowing numbers, and strings over their
+field's byte cap. The encoders also refuse a `fieldMask` bit with no value
+behind it, NaN angles (which used to quantise to a plausible `0`) and any frame
+over `MAX_FRAME_BYTES`. Domain rules stay the decoder's, so the 61 existing
+protocol tests — some of which deliberately encode violations — pass unchanged.
+
+**Safe defaults.** Loopback bind (`127.0.0.1`); development auth **opt-in**
+(`--dev-auth`, which `npm run dev:server` passes, or `NULLPOINT_DEV_AUTH=1`);
+LAN only through `NULLPOINT_HOST`; an exact-match `Origin` allowlist enforced in
+the HTTP upgrade, before a WebSocket exists. `loadConfig` takes its environment
+as a parameter, so these rules are unit-tested.
+
+**Protocol (§4.2 ↔ §6.2).** Out-of-order input disconnects with
+`REASON_INVALID_FIELD`: backwards within a message (already enforced by the
+decoder) or a message whose newest sequence is older than one already received
+(new). Overlap between messages — the documented redundancy — is still
+accepted, so the existing replay test still holds. `NETWORK_PROTOCOL.md`
+§4.2, §6.2 and §9 now agree; changelog entry, no version bump.
+
+**`netloop` migrated to the injected clock.** Every real `sleep` became a clock
+advance plus a wait for the snapshot that proves the server observed it. Input
+is driven a snapshot interval at a time until acknowledged, so it no longer
+matters when TCP delivers it. All 18 assertions are kept; one is now *stricter*
+— the snapshot rate is exactly 20 per second of server time, where it used to
+be a 12–28 band around a real timer. The suite runs in ~3.5 s instead of ~15 s.
+
+**Final security review** — every Session C finding, re-checked:
+
+| ID | Severity | Finding | Outcome |
+| -- | -------- | ------- | ------- |
+| SEC-1 | High | `ws` 8.18.3 advisories (fragment-flood and auto-pong memory exhaustion, uninitialised memory disclosure) | **Fixed.** `ws` 8.23.4, exact-pinned; manifest, lockfile and `node_modules` verified; `npm audit` no longer reports `ws` |
+| SEC-2 | Medium | No room capacity; snapshot overflow at 248 entities, `u8` wrap at 256 | **Fixed.** Room limit 8 with `REASON_ROOM_FULL`; encoder refuses both conditions instead of emitting a bad frame |
+| SEC-3 | Medium | Every interface, dev auth on by default, no `Origin` check | **Fixed.** Loopback default, opt-in dev auth, `Origin` allowlist (403), plus a `Host` check on loopback HTTP (421) against DNS rebinding |
+| SEC-4 | Low | No connection cap; reconnecting resets per-connection rate limits | **Fixed (global).** 32 simultaneous sockets, refused with 503 at the upgrade. A per-IP cap was **not** added: every local test client shares 127.0.0.1, and for a loopback-only server the global cap bounds the same resource |
+| SEC-5 | Low | Node's default HTTP timeouts | **Fixed.** 5 s headers, 10 s request |
+| SEC-6 | Low | An exception in the tick ends the process | **Fixed.** Fail-safe: loop stops, players closed with 4014, upgrades 503, `/health` 503 `failed` |
+| SEC-7 | Info | `S_REJECT.detail` vs. the `DecodeFailure` comment | **Fixed.** The comment was wrong; corrected. Details are server-written, byte-truncated to 256 |
+| SEC-8 | Info | Display names come from client token text | **Open, Phase 4.** The roster UI must render them as text, never HTML |
+| SEC-9 | Info | `vite` 8.2.1 critical (dev server) and transitive `source-map-js` high | **Open — needs approval.** Only fixed by changing Vite's pin to 8.4.4; `npm audit fix` without `--force` changes nothing. Dev tooling only; the Vite server binds localhost unless run with `--host` |
+
+Scanning: `npm audit`, a secrets sweep of tracked files (clean) and manual
+review. Semgrep, gitleaks, trufflehog and trivy are not installed and were not
+installed. No active testing beyond the project's own suites.
+
+**Tests added in Session D**
+
+| Suite | Count | What |
+| ----- | ----- | ---- |
+| `tests/unit/encoderLimits.test.ts` | 18 | Snapshot size boundaries (8, 247, 248, 255, 256), every writer's range, string byte caps, mask/field agreement |
+| `tests/unit/serverConfig.test.ts` | 10 | Loopback default, opt-in dev auth, production refusal, LAN opt-in, origin and port parsing |
+| `tests/integration/session.test.ts` | +8 | Cross-message sequence order, room capacity, auth-before-capacity, reject detail cap |
+| `tests/integration/transport.test.ts` | +7 | Room full over the socket, `Origin` admit/refuse, DNS-rebinding guard, connection cap, fail-safe |
+
+**Final totals: 208 unit, 75 integration, 1 soak — all passing.** Typecheck
+clean; production build succeeds. Soak: 3643 ticks in 60.704 s =
+**60.012 Hz**, every one-second sample 59.10–60.91 Hz, 0 ms dropped. The real
+entry point was started both ways: by default it binds `127.0.0.1` and refuses
+every handshake (`AUTH_FAILED`); with `--dev-auth` it admits clients and the dev
+origin; both refuse a foreign `Origin` with 403. Playwright was not run — no
+client code changed.
+
+### Known limitations
+
+- **The browser client does not connect.** `client/src/net/` is empty; that is
+  Phase 4.
+- **Spawn selection is round-robin**, a development stand-in (Q2/Q8).
+- **One room per process**; room discovery is Q14.
+- **Targets and bots remain client-side.** Whether they become server entities
+  is a Phase 5 decision.
+- **With development auth off there is no way in** until Firebase verification
+  (Phase 7). Intended: admitting unverified players has to be asked for.
+- **An `Origin`-less client is admitted.** Only browsers can be held to an
+  origin; a native client can claim any. Identity (Phase 7) is the real gate.
+- **The first simulation tick after start takes ~35–60 ms** (Rapier warm-up),
+  visible as `worstTickMs` in `/health`. It never recurs and drops no time.
+- **SEC-8 and SEC-9 remain open** (above).
 
 ---
 
@@ -1065,7 +1246,25 @@ exists and is exercised from Phase 3.
 **Goal:** Two browsers, one room, both players see each other move smoothly.
 **This is the milestone that proves the project.**
 
-**Blocked on:** **Q1** (players per match).
+**Blocked on:** nothing — Q1 answered 2026-12-19 (8 players). Awaiting the
+developer's go-ahead.
+
+**Already built, server side, during Phase 3 Sessions B and D** — so Phase 4 starts
+from these rather than from nothing: `S_PLAYER_JOIN` / `S_PLAYER_LEAVE`
+broadcast, **FULL** snapshots at 20 Hz with a per-recipient `ackInputSequence`,
+authoritative movement through the shared `stepCharacterMovement`, and the
+8-player room limit. Delta encoding, baselines, the whole client half and the
+netgraph are not built.
+
+**Carried in from Phase 3**
+
+- The character-controller configuration is identical on both sides but written
+  twice (`server/src/sim/world.ts`, `client/src/physics/PhysicsWorld.ts`).
+  Prediction depends on it staying identical, so it should have one definition.
+  `shared` cannot import Rapier, so that is likely a plain settings object in
+  `shared/src/constants` applied by a small function on each side — to be
+  decided when the phase starts.
+- The roster UI must render display names as text (SEC-8).
 
 **Scope**
 
@@ -1097,6 +1296,9 @@ exists and is exercised from Phase 3.
 
 **Blocked on:** **Q4** (weapon roster), **Q5** (hitscan vs projectile),
 **Q6** (ammo/reload), **Q7** (health model). None may be assumed.
+
+**Also to decide here:** whether training targets and the bot become server
+entities. They are client-side today and therefore not authoritative.
 
 **Scope**
 
@@ -1253,14 +1455,14 @@ Questions are defined in `PROJECT.md` §6. Nothing below may be assumed.
 | ----- | ---------- |
 | 1 | ✅ complete — Q9, Q12 and Q19 were answered by the Phase 1 brief |
 | 2 | ✅ complete |
-| 3 | Q13 |
-| 4 | Q1 |
+| 3 | ✅ complete — Q13 answered (local only) on 2026-12-19 |
+| 4 | ✅ unblocked — Q1 answered (8 players) on 2026-12-19; not started |
 | 5 | Q4, Q5, Q6, Q7 |
 | 6 | Q2, Q3, Q8, Q14 |
 | 7 | Q15, Q16, Q17 |
 | 8 | Q10, Q11, Q19 |
 | 9 | Q18, Q21 |
-| 10 | Q13, Q20 |
+| 10 | Q13 (remote hosting target), Q20 |
 
 ---
 
@@ -1296,3 +1498,18 @@ Architectural decisions that shaped the plan. Detailed records go in `docs/adr/`
 | 2026-08-10 | Bot decisions in `shared/sim`, bot body in the client | Keeps the state machine unit-testable without a browser, and puts it where a server-side bot would run unchanged. |
 | 2026-08-10 | Bot reuses the player's movement and damage code rather than its own | One set of combat rules; a bot with its own movement would drift out of agreement with the player's. |
 | 2026-08-11 | Camera yaw accumulates unbounded; only gameplay consumers see a wrapped angle | Normalising is invisible in a still frame but puts a 2π step in the value, which any future interpolation of it would turn into a snap. |
+| 2026-12-19 | `jolt-physics` uninstalled; Rapier remains the only physics engine | It was installed without approval, imported nowhere, and duplicated Rapier's role (`CLAUDE.md` §4). |
+| 2026-12-19 | Roadmap Phases 1–10 are the only phase numbers; sessions subdivide a phase (Q23) | Two numbering schemes had made every phase reference ambiguous. |
+| 2026-12-19 | `master` is the canonical branch (Q22) | It is the only branch and the remote's default; the rule was corrected, not the repository. |
+| 2026-12-19 | The server reads one injected monotonic clock; `Date.now()` is not used | Wall-clock time can jump or run backwards; an injected clock makes timeouts, rate limits and the tick loop testable as logic. |
+| 2026-12-19 | Tick accumulator counts ms·Hz, not milliseconds | 1000/60 ms is inexact in binary; scaling by the rate keeps step boundaries exact. |
+| 2026-12-19 | §6 checks split into a header-only preflight and the full decode | The documented order interleaves per-connection checks between stateless ones; one decode call cannot honour it. |
+| 2026-12-19 | Transport payload cap of 8 × `MAX_FRAME_BYTES`; above it, `ws` closes with 1009 | Bounds per-frame memory before parsing, while keeping the documented 4006 path for ordinary oversize frames. |
+| 2026-12-19 | Health served by `node:http` on the game port | One port, no new dependency, and §7 already permits JSON for out-of-band diagnostics. |
+| 2026-12-19 | Real-time tick-rate soak kept out of the regular suites | `CLAUDE.md` §9 bars wall-clock dependence in tests; the property is also proven as logic with an injected clock. |
+| 2026-12-19 | Room limit 8 (Q1), checked after authentication, backstopped in `Room` | A capacity check before authentication would tell an anonymous client whether the room is full. |
+| 2026-12-19 | Encoders throw on unrepresentable values; decoders still never throw | A sender bug should fail loudly at its source; silent wrapping produced well-formed-looking wrong frames. |
+| 2026-12-19 | Loopback bind, opt-in dev auth, `Origin` allowlist at the upgrade | Every relaxation of the security boundary is now an explicit setting rather than a default. |
+| 2026-12-19 | No per-IP connection cap | Local test clients all share 127.0.0.1; on a loopback-only server the global cap bounds the same resource. Revisit with remote hosting in Phase 10. |
+| 2026-12-19 | A tick exception fails safe rather than ending the process | The world may be half-stepped, so it is not stepped again; the failure stays visible through `/health`. |
+| 2026-12-19 | Out-of-order input disconnects; overlapping redundant input does not | Makes §4.2 agree with §6.2 while keeping the redundancy §4.2 is designed around. |

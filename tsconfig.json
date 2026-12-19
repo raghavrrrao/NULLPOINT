@@ -34,6 +34,7 @@
     "packages/shared/src/**/*.ts",
     "packages/client/src/**/*.ts",
     "packages/client/vite.config.ts",
+    "packages/server/src/**/*.ts",
     "tests/**/*.ts",
     "playwright.config.ts"
   ],

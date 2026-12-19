@@ -1,5 +1,6 @@
 import {
   MAP01_GAMEPLAY,
+  MAX_PLAYERS_PER_ROOM,
   PROTOCOL_VERSION,
   SIM_HZ,
   SNAPSHOT_HZ,
@@ -36,12 +37,26 @@ async function main(): Promise<void> {
 
   await initPhysics();
   const world = new ServerWorld(map);
-  const server = new GameServer(world, { port: config.port, devAuth: config.devAuth });
+  const server = new GameServer(world, {
+    port: config.port,
+    host: config.host,
+    devAuth: config.devAuth,
+    allowedOrigins: config.allowedOrigins,
+  });
+  // A failed bind (port in use) rejects here and ends the process with a
+  // logged error, rather than leaving a server that ticks with no listener.
+  await server.ready();
   server.start();
 
   log.info(`protocol v${PROTOCOL_VERSION}, sim ${SIM_HZ} Hz, snapshots ${SNAPSHOT_HZ} Hz`);
   log.info(`map ${map.id}: ${map.geometry.length} solid boxes, ${map.spawns.length} spawns`);
-  if (config.devAuth) log.warn("development auth: any non-empty token is accepted (Phase 7 adds Firebase)");
+  log.info(`max ${MAX_PLAYERS_PER_ROOM} players; browser origins: ${config.allowedOrigins.join(", ")}`);
+  if (config.devAuth) {
+    log.warn("development auth: any non-empty token is accepted (Phase 7 adds Firebase)");
+  } else {
+    // There is no verifier yet, so with dev auth off every handshake is refused.
+    log.warn("development auth is off and Firebase verification is not built yet: every player will be refused (start with --dev-auth)");
+  }
 
   const reporter = setInterval(() => {
     const d = server.diagnostics;
@@ -61,4 +76,7 @@ async function main(): Promise<void> {
   process.on("SIGTERM", shutdown);
 }
 
-void main();
+main().catch((error: unknown) => {
+  log.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+});
