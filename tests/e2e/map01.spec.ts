@@ -1,9 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { MAP01_METRICS } from "../../packages/client/src/map/map01.ts";
+import { MAP01_GEOMETRY, MAP01_METRICS } from "../../packages/client/src/map/map01.ts";
+import { CAMERA_CONFIG } from "../../packages/shared/src/constants/camera.ts";
 
 import {
   ConsoleWatcher,
+  MOUSE_SENSITIVITY,
   aimAt,
   damagePlayer,
   engagePointerLock,
@@ -14,6 +16,7 @@ import {
   healPlayer,
   recordFrames,
   snapshot,
+  type GameSnapshot,
   startGame,
   teleport,
 } from "./helpers.ts";
@@ -43,7 +46,7 @@ async function faceNorth(page: Page): Promise<void> {
       (
         window as unknown as { __NULLPOINT__: { applyMouseDelta(a: number, b: number): void } }
       ).__NULLPOINT__.applyMouseDelta(dx as number, 0);
-    }, delta / 0.0022);
+    }, delta / MOUSE_SENSITIVITY);
     await frames(page, 3);
   }
 }
@@ -222,7 +225,79 @@ test.describe("map 01 traversal", () => {
   });
 });
 
+/**
+ * How far the camera is from the nearest piece of solid geometry, m, or how
+ * deep inside it (negative). Axis-aligned boxes only; the one rotated box is
+ * the ramp, which none of these routes goes near.
+ */
+function clearance(camera: readonly number[]): number {
+  let nearest = Infinity;
+  for (const box of MAP01_GEOMETRY) {
+    if (box.rotation !== undefined) continue;
+    // Per axis: how far beyond the box's face the camera is (negative inside).
+    const offsets = [0, 1, 2].map(
+      (axis) => Math.abs((camera[axis] ?? 0) - (box.position[axis] ?? 0)) - (box.size[axis] ?? 0) / 2,
+    );
+    const outside = offsets.map((offset) => Math.max(offset, 0));
+    const inside = Math.max(...offsets);
+    const distance = inside > 0 ? Math.hypot(...outside) : inside;
+    nearest = Math.min(nearest, distance);
+  }
+  return nearest;
+}
+
+/** Holds `keys` for `count` frames from `at`, facing north, and records every frame. */
+async function route(page: Page, at: [number, number, number], keys: string[], count: number): Promise<GameSnapshot[]> {
+  await teleport(page, at[0], at[1], at[2]);
+  await faceNorth(page);
+  await frames(page, 20);
+  for (const key of keys) await page.keyboard.down(key);
+  const samples = await recordFrames(page, count);
+  for (const key of keys) await page.keyboard.up(key);
+  return samples;
+}
+
 test.describe("map 01 camera", () => {
+  test("keeps its distance with a wall at the right shoulder", async ({ page }) => {
+    const watcher = new ConsoleWatcher(page);
+    await startGame(page, MAP);
+
+    // North along the east route wall, whose face is at x = 16.2: close enough
+    // that the 0.55 m shoulder offset reaches into it. Starting far enough north
+    // that the entry cover (z ≥ 12.9) is beyond the boom's reach behind.
+    const samples = await route(page, [15.7, 0.6, 8.5], ["w"], 60);
+    const first = samples[0];
+    const last = samples.at(-1);
+    expect(first !== undefined && last !== undefined).toBe(true);
+    if (first === undefined || last === undefined) return;
+    expect(first.position.z - last.position.z, "the route was walked").toBeGreaterThan(2);
+    expect(Math.min(...samples.map((s) => s.position.x)), "hugging the wall").toBeGreaterThan(15.5);
+
+    // Regression: the boom started at the shoulder point unchecked. Inside the
+    // wall, the boom sweep found no room at all, and the camera sat in the
+    // character's head — and in the wall — for the whole walk.
+    expect(Math.min(...samples.map((s) => s.cameraBoom)), "nothing is behind, so no compression").toBeGreaterThan(3.0);
+    expect(Math.max(...samples.map((s) => s.cameraLift)), "and no tilt").toBeLessThan(0.05);
+    expect(Math.max(...samples.map((s) => s.cameraPosition[0])), "camera stays this side of the wall").toBeLessThan(16.2);
+    expect(watcher.errors).toEqual([]);
+  });
+
+  test("never enters geometry while strafing across the arena into a wall", async ({ page }) => {
+    await startGame(page, MAP);
+
+    // East along z = 1.4: behind the medium cover and the pillars' lane, and
+    // on into the east route wall, which ends at the right shoulder.
+    const samples = await route(page, [-10, 0.6, 1.4], ["d"], 90);
+    const last = samples.at(-1);
+    expect(last !== undefined && last.position.x > 15.5, "reached the wall").toBe(true);
+
+    const worst = Math.min(...samples.map((s) => clearance(s.cameraPosition)));
+    // The near plane is 0.1 m; anything closer shows the inside of the wall.
+    expect(worst, "closest approach to any surface, m").toBeGreaterThan(CAMERA_CONFIG.near);
+    // Pressed against the wall at the end, the boom still has its length.
+    expect(last?.cameraBoom ?? 0).toBeGreaterThan(3.0);
+  });
+
   test("holds its distance in the open, compresses at cover, and recovers", async ({ page }) => {
     await startGame(page, MAP);
     await engagePointerLock(page);

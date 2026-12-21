@@ -8,6 +8,7 @@ import {
   PROTOCOL_VERSION,
   ReasonCode,
   SIM_HZ,
+  SNAPSHOT_FLAG_FULL,
   ServerMessageType,
   closeCodeFor,
   createLogger,
@@ -19,7 +20,8 @@ import { monotonicClock, type Clock } from "../sim/clock.ts";
 import { TickLoop } from "../sim/tickLoop.ts";
 import type { ServerWorld } from "../sim/world.ts";
 import { handleHttpRequest, type HealthReport } from "./health.ts";
-import { Session } from "./session.ts";
+import { RESUME_GRACE_MS, ResumeTokens } from "./resumption.ts";
+import { Session, type Admission } from "./session.ts";
 
 const log = createLogger("net");
 
@@ -47,6 +49,13 @@ export const TRANSPORT_MAX_PAYLOAD_BYTES = 8 * MAX_FRAME_BYTES;
 
 /** `ws` error code raised when a frame exceeds `maxPayload`. */
 const WS_ERR_TOO_LARGE = "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH";
+/**
+ * The close code a browser sends as its page closes, reloads or navigates away
+ * (RFC 6455 §7.4.1, "going away") — even a page that had no chance to say
+ * goodbye. A lost link arrives as 1006 instead, a silent one as the idle
+ * timeout: only those are worth holding the player for (§3.1).
+ */
+const GOING_AWAY = 1001;
 
 /**
  * Default ceiling on simultaneous WebSocket connections, identified or not.
@@ -88,6 +97,8 @@ export interface GameServerOptions {
   readonly maxConnections?: number;
   /** Defaults to the monotonic clock. Tests inject one they control. */
   readonly clock?: Clock;
+  /** How long a dropped player is kept to be resumed, ms. Defaults to `RESUME_GRACE_MS`. */
+  readonly resumeGraceMs?: number;
 }
 
 /**
@@ -106,6 +117,7 @@ export class GameServer {
   private readonly wss: WebSocketServer;
   private readonly room: Room;
   private readonly connections = new Map<WebSocket, Connection>();
+  private readonly resumeTokens: ResumeTokens;
   private readonly devAuth: boolean;
   private readonly clock: Clock;
   private readonly startedAtMs: number;
@@ -124,6 +136,7 @@ export class GameServer {
 
   constructor(world: ServerWorld, options: GameServerOptions) {
     this.room = new Room(world);
+    this.resumeTokens = new ResumeTokens(options.resumeGraceMs ?? RESUME_GRACE_MS);
     this.devAuth = options.devAuth;
     this.clock = options.clock ?? monotonicClock;
     this.startedAtMs = this.clock.now();
@@ -213,8 +226,12 @@ export class GameServer {
     return this.listening;
   }
 
-  get diagnostics(): RoomDiagnostics & { connections: number } {
-    return { ...this.room.diagnostics, connections: this.connections.size };
+  get diagnostics(): RoomDiagnostics & { connections: number; suspended: number } {
+    return {
+      ...this.room.diagnostics,
+      connections: this.connections.size,
+      suspended: this.resumeTokens.suspendedCount,
+    };
   }
 
   /** Measured, not configured, tick rate — see `TickLoop.measuredHz`. */
@@ -256,19 +273,7 @@ export class GameServer {
     const session = new Session(
       this.room,
       {
-        onHandshake: (displayName) => {
-          const player = this.room.addPlayer(displayName);
-          // Everyone already present, then the newcomer, so a client can build
-          // its roster before the first snapshot arrives.
-          this.broadcast(
-            Session.frame({
-              type: ServerMessageType.PlayerJoin,
-              playerId: player.playerId,
-              displayName: player.displayName,
-            }),
-          );
-          return player.playerId;
-        },
+        onHandshake: (requestedName, resumeToken, nowMs) => this.admit(requestedName, resumeToken, nowMs),
         onLeave: (reason) => this.removeConnection(socket, reason),
       },
       this.devAuth,
@@ -279,7 +284,7 @@ export class GameServer {
     this.connections.set(socket, connection);
 
     socket.on("message", (data, isBinary) => this.onMessage(connection, data, isBinary));
-    socket.on("close", () => this.removeConnection(socket, ReasonCode.Normal));
+    socket.on("close", (code) => this.removeConnection(socket, ReasonCode.Normal, code === GOING_AWAY));
     socket.on("error", (error: Error & { code?: string }) => {
       // `ws` has already closed the socket with 1009 for an over-cap frame;
       // this only records why, so the room is told the right reason.
@@ -307,12 +312,17 @@ export class GameServer {
     connection.lastReceivedMs = now;
 
     try {
+      const wasIdentified = session.identified;
       const action = session.handleFrame(toBytes(data), now, this.serverTimeMs());
       for (const frame of action.send) this.send(socket, frame);
       if (action.close !== undefined) {
         socket.close(action.close.code);
         this.removeConnection(socket, action.close.reason);
+        return;
       }
+      // After the welcome has gone out, so §3's order holds on the wire:
+      // S_WELCOME, then the roster, then snapshots.
+      if (!wasIdentified && session.identified) this.announceJoin(connection, session.resumed);
     } catch (error) {
       // The session is written not to throw. If it ever does, that is a server
       // fault: close this one connection cleanly rather than let it reach the
@@ -323,23 +333,84 @@ export class GameServer {
   }
 
   /**
+   * Takes back the suspended player a resume token names, or failing that
+   * admits a new one; `null` when the room is full (§3.1).
+   */
+  private admit(requestedName: string, resumeToken: Uint8Array | undefined, nowMs: number): Admission | null {
+    const resumed = this.resumeTokens.claim(resumeToken, nowMs);
+    if (resumed !== null && this.room.resumePlayer(resumed, nowMs) !== undefined) {
+      return { playerId: resumed, resumed: true, resumeToken: this.resumeTokens.issue(resumed) };
+    }
+    if (this.room.isFull) return null;
+    const playerId = this.room.addPlayer(requestedName, nowMs).playerId;
+    return { playerId, resumed: false, resumeToken: this.resumeTokens.issue(playerId) };
+  }
+
+  /**
    * Tears a connection down exactly once.
    *
    * Idempotent because it is reached from several directions — a protocol
    * rejection, a socket close and a socket error can all fire for the same
    * connection, and a player must not be removed from the room twice.
+   *
+   * A connection that simply ended — the transport was lost, or went silent
+   * past the idle timeout — without saying goodbye leaves its player
+   * **suspended** for the client to resume (§3.1): that is how a browser that
+   * froze or dropped its connection for a while finds itself where it was. A
+   * goodbye, a page the browser closed (`pageClosed`), a refusal of anything
+   * the client sent, or the server stopping removes the player at once.
    */
-  private removeConnection(socket: WebSocket, reason: ReasonCode): void {
+  private removeConnection(socket: WebSocket, reason: ReasonCode, pageClosed = false): void {
     const connection = this.connections.get(socket);
     if (connection === undefined) return;
     this.connections.delete(socket);
 
-    const playerId = connection.session.id;
-    if (playerId !== 0) {
-      this.room.removePlayer(playerId);
-      this.broadcast(
-        Session.frame({ type: ServerMessageType.PlayerLeave, playerId, reasonCode: reason }),
+    const session = connection.session;
+    const playerId = session.id;
+    if (playerId === 0) return;
+    const resumable =
+      session.identified &&
+      !session.leftGracefully &&
+      !pageClosed &&
+      (reason === ReasonCode.Normal || reason === ReasonCode.Timeout);
+    if (resumable) {
+      this.resumeTokens.suspend(playerId, this.clock.now());
+      this.room.suspendPlayer(playerId);
+      return;
+    }
+    this.dropPlayer(playerId, reason);
+  }
+
+  /** Removes a player for good and tells everyone. */
+  private dropPlayer(playerId: number, reason: ReasonCode): void {
+    this.resumeTokens.forget(playerId);
+    this.room.removePlayer(playerId);
+    this.broadcast(Session.frame({ type: ServerMessageType.PlayerLeave, playerId, reasonCode: reason }));
+  }
+
+  /**
+   * Introduces a newly identified player: to them, everyone present — themselves
+   * included, so they learn their own validated name — and them to everyone
+   * else (§5.5). A resumed player was never announced as gone, so only they
+   * are sent the roster.
+   */
+  private announceJoin(connection: Connection, resumed: boolean): void {
+    const newcomer = this.room.getPlayer(connection.session.id);
+    if (newcomer === undefined) return;
+    for (const player of this.room.players()) {
+      this.send(
+        connection.socket,
+        Session.frame({ type: ServerMessageType.PlayerJoin, playerId: player.playerId, displayName: player.displayName }),
       );
+    }
+    if (resumed) return;
+    const frame = Session.frame({
+      type: ServerMessageType.PlayerJoin,
+      playerId: newcomer.playerId,
+      displayName: newcomer.displayName,
+    });
+    for (const other of this.connections.values()) {
+      if (other !== connection && other.session.identified) this.send(other.socket, frame);
     }
   }
 
@@ -357,8 +428,11 @@ export class GameServer {
     socket.send(frame, { binary: true });
   }
 
+  /** To identified players only: a connection still handshaking is not in the room. */
   private broadcast(frame: Uint8Array): void {
-    for (const connection of this.connections.values()) this.send(connection.socket, frame);
+    for (const connection of this.connections.values()) {
+      if (connection.session.identified) this.send(connection.socket, frame);
+    }
   }
 
   start(): void {
@@ -383,7 +457,7 @@ export class GameServer {
   }
 
   /**
-   * A tick threw: the world may be half-stepped, so it is not stepped again.
+   * A tick threw: the world may be half-advanced, so it is not advanced again.
    *
    * Nothing a client sends is known to reach this — it would be a server bug,
    * such as a simulation value the encoder refuses. Rather than let the
@@ -404,8 +478,12 @@ export class GameServer {
     }
   }
 
-  /** §3: the handshake and idle timeouts, judged on clock time. */
+  /** §3: the handshake and idle timeouts, and §3.1's grace, judged on clock time. */
   private expireConnections(now: number): void {
+    for (const playerId of this.resumeTokens.expire(now)) {
+      log.info(`player ${playerId} was not resumed in time`);
+      this.dropPlayer(playerId, ReasonCode.Timeout);
+    }
     for (const connection of [...this.connections.values()]) {
       if (!connection.session.identified) {
         if (now - connection.openedAtMs >= HANDSHAKE_TIMEOUT_MS) {
@@ -419,14 +497,14 @@ export class GameServer {
     }
   }
 
-  /** One snapshot per client: `ackInputSequence` is per-recipient. */
+  /** One snapshot per client: baseline and `ackInputSequence` are per recipient. */
   private broadcastSnapshot(): void {
-    const serverTimeMs = this.serverTimeMs();
+    const snapshots = this.room.buildSnapshots(this.serverTimeMs(), this.clock.now());
     for (const connection of this.connections.values()) {
-      const playerId = connection.session.id;
-      if (playerId === 0) continue;
-      const frame = Session.frame(this.room.buildSnapshot(playerId, serverTimeMs));
-      this.room.recordSnapshotBytes(frame.byteLength);
+      const snapshot = snapshots.get(connection.session.id);
+      if (snapshot === undefined) continue;
+      const frame = Session.frame(snapshot);
+      this.room.recordSnapshotBytes(frame.byteLength, (snapshot.flags & SNAPSHOT_FLAG_FULL) !== 0);
       this.send(connection.socket, frame);
     }
   }

@@ -9,6 +9,7 @@ import {
   frames,
   holdKey,
   horizontalDistance,
+  pixelsFor,
   recordFrames,
   settle,
   snapshot,
@@ -80,7 +81,7 @@ test.describe("movement", () => {
     // must now travel along a different world axis.
     await settle(page);
     const beforeTurn = await snapshot(page);
-    await applyMouseDelta(page, Math.PI / 2 / 0.0022, 0);
+    await applyMouseDelta(page, pixelsFor(Math.PI / 2), 0);
     await frames(page, 3);
 
     const turned = await snapshot(page);
@@ -175,6 +176,11 @@ test.describe("movement", () => {
   });
 
   test("survives movement held for an extended period", async ({ page }) => {
+    // 420 rendered frames is the point of this test, and on the software
+    // renderer the suite uses they run at about 10 fps sprinting into a wall —
+    // 42 s on their own, which left the 45 s default no room for startup. The
+    // budget is sized to the frames instead; nothing it asserts depends on time.
+    test.setTimeout(120_000);
     const watcher = new ConsoleWatcher(page);
     await startGame(page);
 
@@ -322,7 +328,7 @@ test.describe("collision", () => {
 
     // Face the south perimeter wall (z = +30) and run at it.
     await teleport(page, 0, 0, 26);
-    await applyMouseDelta(page, Math.PI / 0.0022, 0);
+    await applyMouseDelta(page, pixelsFor(Math.PI), 0);
     await frames(page, 5);
 
     await page.keyboard.down("w");
@@ -384,7 +390,7 @@ test.describe("camera", () => {
     await startGame(page);
     const start = await snapshot(page);
 
-    await applyMouseDelta(page, 400, 0);
+    await applyMouseDelta(page, pixelsFor(0.88), 0);
     await frames(page, 3);
     const yawed = await snapshot(page);
     expect(yawed.cameraYaw).not.toBeCloseTo(start.cameraYaw, 3);
@@ -478,7 +484,7 @@ test.describe("camera", () => {
 
     // Looking up while cornered points the unlifted boom into the floor behind
     // the player; the lift must still clear the wall.
-    await applyMouseDelta(page, 0, -400);
+    await applyMouseDelta(page, 0, pixelsFor(-0.88));
     await frames(page, 25);
     const lookingUp = await snapshot(page);
     expect(lookingUp.cameraPosition[2]).toBeLessThan(29.5);

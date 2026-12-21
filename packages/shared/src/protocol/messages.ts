@@ -16,6 +16,12 @@ export interface HelloMessage {
   readonly protocolVersion: number;
   /** Firebase ID token. Verified from Phase 7; a dev token until then. */
   readonly idToken: string;
+  /**
+   * The token from this client's last `S_WELCOME` (v3, §3.1), asking to resume
+   * the player it was issued for. Absent is "none", and is how the decoder
+   * reports an all-zero field.
+   */
+  readonly resumeToken?: Uint8Array;
 }
 
 export interface InputCommand {
@@ -58,6 +64,19 @@ export interface WelcomeMessage {
   readonly currentTick: number;
   readonly simHz: number;
   readonly snapshotHz: number;
+  /**
+   * The map the server is simulating (v2). The client builds its world from
+   * this, never from its own choice: predicting against different geometry
+   * from the server's would be wrong on every tick.
+   */
+  readonly mapId: string;
+  /** Bitfield (v3), see `WELCOME_FLAG_RESUMED`. */
+  readonly flags: number;
+  /**
+   * Secret the client sends back in its next `C_HELLO` to resume this player
+   * if the connection drops (v3, §3.1). Fresh on every welcome; never logged.
+   */
+  readonly resumeToken: Uint8Array;
 }
 
 export interface RejectMessage {

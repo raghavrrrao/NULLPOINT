@@ -6,6 +6,7 @@ import {
   engagePointerLock,
   expectEventually,
   frames,
+  pixelsFor,
   snapshot,
   startGame,
   teleport,
@@ -47,6 +48,13 @@ test.describe("character asset", () => {
 
   test("stands with its feet on the ground", async ({ page }) => {
     await startGame(page);
+    // Measured standing, not on the way down: `startGame` returns the moment
+    // the character lands from its spawn drop, while the fall and landing clips
+    // — which pose the legs asymmetrically — may still be fading out. Whether
+    // a snapshot fell inside that fade depended on the frame rate. The idle is
+    // waited for, then frames well past its 0.18 s crossfade.
+    await expectEventually(page, "standing idle", (s) => s.animationClip === "IDLE", 240);
+    await frames(page, 60);
     const state = await snapshot(page);
 
     expect(state.grounded).toBe(true);
@@ -109,7 +117,7 @@ test.describe("character skeleton", () => {
     let worstGrip = 0;
     let worstAim = 0;
     for (let i = 0; i < 24; i++) {
-      await applyMouseDelta(page, 300, 0);
+      await applyMouseDelta(page, pixelsFor(0.66), 0);
       await frames(page, 3);
       const s = await snapshot(page);
       worstGrip = Math.max(worstGrip, s.handGripError.right, s.handGripError.left);
@@ -159,14 +167,14 @@ test.describe("character skeleton", () => {
     await page.mouse.down({ button: "right" });
     await expectEventually(page, "aim engaged", (s) => s.aimAmount > 0.98);
 
-    await applyMouseDelta(page, 0, -450);
+    await applyMouseDelta(page, 0, pixelsFor(-0.99));
     await frames(page, 6);
     const up = await snapshot(page);
     expect(up.cameraPitch).toBeLessThan(-0.4);
     expect(up.weaponForward[1], "barrel up").toBeGreaterThan(0.2);
     expect(up.poseAngles.torso, "torso leans back").toBeGreaterThan(0.02);
 
-    await applyMouseDelta(page, 0, 900);
+    await applyMouseDelta(page, 0, pixelsFor(1.98));
     await frames(page, 6);
     const down = await snapshot(page);
     expect(down.cameraPitch).toBeGreaterThan(0.4);

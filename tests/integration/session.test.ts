@@ -8,6 +8,7 @@ import {
   MAX_FRAME_BYTES,
   MAX_PLAYERS_PER_ROOM,
   PROTOCOL_VERSION,
+  RESUME_TOKEN_BYTES,
   ReasonCode,
   ServerMessageType,
   checkClientFrameLength,
@@ -18,7 +19,7 @@ import {
   type ClientMessage,
 } from "../../packages/shared/src/index.ts";
 import { createRandom } from "../../packages/shared/src/combat/ballistics.ts";
-import { NORMAL_CLOSURE, Session, type SessionAction } from "../../packages/server/src/net/session.ts";
+import { NORMAL_CLOSURE, Session, type Admission, type SessionAction } from "../../packages/server/src/net/session.ts";
 import { Room } from "../../packages/server/src/rooms/Room.ts";
 import { ServerWorld, initPhysics } from "../../packages/server/src/sim/world.ts";
 
@@ -54,13 +55,22 @@ afterEach(() => {
   assert.equal(room.playerCount, 0, "a test left players in the shared room");
 });
 
+/**
+ * Admits to the shared room as the game server does, short of resumption:
+ * `null` once the room is full. Resumption is `resume.test.ts`'s.
+ */
+function admitNew(name: string): Admission | null {
+  if (room.isFull) return null;
+  return { playerId: room.addPlayer(name).playerId, resumed: false, resumeToken: new Uint8Array(RESUME_TOKEN_BYTES) };
+}
+
 /** A session wired to the shared room, recording what it asked the room to do. */
 function newSession(nowMs = 0): { session: Session; left: ReasonCode[] } {
   const left: ReasonCode[] = [];
   const session = new Session(
     room,
     {
-      onHandshake: (name) => room.addPlayer(name).playerId,
+      onHandshake: (name) => admitNew(name),
       onLeave: (reason) => {
         left.push(reason);
         if (session.id !== 0) room.removePlayer(session.id);
@@ -182,13 +192,13 @@ describe("validation order (§6)", () => {
   it("reports a rate-limit breach before a bad field", () => {
     // Step 7 before step 8: once the bucket is empty, even a bad frame is a flood.
     const session = identified();
-    for (let i = 0; i < 8; i++) assert.equal(session.handleFrame(ping(i), 0, 0).close, undefined);
+    for (let i = 0; i < 24; i++) assert.equal(session.handleFrame(ping(i), 0, 0).close, undefined);
     const badField = input(1, 1 << 15);
     // Ping's bucket is drained, but this is an input — so this one is a field error.
     assert.equal(closeReason(session.handleFrame(badField, 0, 0)), ReasonCode.InvalidField);
 
     const flooded = identified();
-    for (let i = 1; i <= 120; i++) assert.equal(flooded.handleFrame(input(i), 0, 0).close, undefined);
+    for (let i = 1; i <= 720; i++) assert.equal(flooded.handleFrame(input(i), 0, 0).close, undefined);
     assert.equal(closeReason(flooded.handleFrame(badField, 0, 0)), ReasonCode.RateLimited);
   });
 
@@ -203,7 +213,7 @@ describe("validation order (§6)", () => {
   });
 
   it("refuses a handshake when development auth is off", () => {
-    const session = new Session(room, { onHandshake: () => 1, onLeave: () => {} }, false, 0);
+    const session = new Session(room, { onHandshake: (name) => admitNew(name), onLeave: () => {} }, false, 0);
     assert.equal(closeReason(session.handleFrame(hello(), 0, 0)), ReasonCode.AuthFailed);
   });
 
@@ -223,16 +233,16 @@ describe("validation order (§6)", () => {
 });
 
 describe("rate limits (§6.1), on injected time", () => {
-  it("allows a ping burst of 8 and refuses the 9th", () => {
+  it("allows a ping burst of 24 and refuses the 25th", () => {
     const session = identified();
-    for (let i = 0; i < 8; i++) assert.equal(session.handleFrame(ping(i), 0, 0).close, undefined, `ping ${i}`);
-    assert.equal(closeReason(session.handleFrame(ping(9), 0, 0)), ReasonCode.RateLimited);
+    for (let i = 0; i < 24; i++) assert.equal(session.handleFrame(ping(i), 0, 0).close, undefined, `ping ${i}`);
+    assert.equal(closeReason(session.handleFrame(ping(24), 0, 0)), ReasonCode.RateLimited);
   });
 
   it("sustains 4 pings per second indefinitely", () => {
     const session = identified();
     // 4 per second for 30 seconds, after an initial full burst.
-    for (let i = 0; i < 8; i++) session.handleFrame(ping(i), 0, 0);
+    for (let i = 0; i < 24; i++) session.handleFrame(ping(i), 0, 0);
     for (let i = 1; i <= 120; i++) {
       const action = session.handleFrame(ping(i), i * 250, 0);
       assert.equal(action.close, undefined, `ping at ${i * 250} ms`);
@@ -242,20 +252,21 @@ describe("rate limits (§6.1), on injected time", () => {
   it("refuses pings sent faster than 4 per second once the burst is spent", () => {
     const session = identified();
     let refusedAt = -1;
-    // 10 per second: the 8-token burst absorbs the excess for a while, then runs out.
+    // 10 per second: the 24-token burst absorbs the 6/s excess for about 4 s,
+    // then runs out.
     for (let i = 0; i < 100; i++) {
       if (session.handleFrame(ping(i), i * 100, 0).close !== undefined) {
         refusedAt = i;
         break;
       }
     }
-    assert.ok(refusedAt > 8 && refusedAt < 30, `refused at ping ${refusedAt}`);
+    assert.ok(refusedAt > 24 && refusedAt < 60, `refused at ping ${refusedAt}`);
   });
 
-  it("allows an input burst of 120 and refuses the 121st", () => {
+  it("allows an input burst of 720 and refuses the 721st", () => {
     const session = identified();
-    for (let i = 1; i <= 120; i++) assert.equal(session.handleFrame(input(i), 0, 0).close, undefined, `input ${i}`);
-    assert.equal(closeReason(session.handleFrame(input(121), 0, 0)), ReasonCode.RateLimited);
+    for (let i = 1; i <= 720; i++) assert.equal(session.handleFrame(input(i), 0, 0).close, undefined, `input ${i}`);
+    assert.equal(closeReason(session.handleFrame(input(721), 0, 0)), ReasonCode.RateLimited);
   });
 
   it("sustains input at 60 Hz for a minute", () => {
@@ -268,17 +279,33 @@ describe("rate limits (§6.1), on injected time", () => {
 
   it("refuses input sustained at 120 Hz", () => {
     const session = identified();
-    let refused = false;
-    for (let i = 1; i <= 1200 && !refused; i++) {
-      refused = session.handleFrame(input(i), Math.floor((i * 1000) / 120), 0).close !== undefined;
+    let refusedAt = -1;
+    // The 30/s excess spends the 720-token burst in 24 s.
+    for (let i = 1; i <= 7200 && refusedAt < 0; i++) {
+      if (session.handleFrame(input(i), Math.floor((i * 1000) / 120), 0).close !== undefined) refusedAt = i;
     }
-    assert.ok(refused, "a 120 Hz flood must exhaust a 90/s bucket");
+    assert.ok(refusedAt > 0, "a 120 Hz flood must exhaust a 90/s bucket");
+    assert.ok(refusedAt < 120 * 30, `refused only at input ${refusedAt}`);
+  });
+
+  it("accepts a whole idle window's traffic delivered at once", () => {
+    // The server tolerates 10 s of silence (`IDLE_TIMEOUT_MS`). A client whose
+    // traffic was held up that long — a stall on either side, or bunching in
+    // transit — delivers it all together, and is not a flood.
+    const session = identified();
+    const arrival = 9_999;
+    for (let i = 0; i < 21; i++) {
+      assert.equal(session.handleFrame(ping(i), arrival, 0).close, undefined, `ping ${i}`);
+    }
+    for (let i = 1; i <= 600; i++) {
+      assert.equal(session.handleFrame(input(i), arrival, 0).close, undefined, `input ${i}`);
+    }
   });
 
   it("does not let a clock reading in the past mint tokens", () => {
     const session = identified(10_000);
-    for (let i = 0; i < 8; i++) session.handleFrame(ping(i), 10_000, 0);
-    assert.equal(closeReason(session.handleFrame(ping(9), 0, 0)), ReasonCode.RateLimited);
+    for (let i = 0; i < 24; i++) session.handleFrame(ping(i), 10_000, 0);
+    assert.equal(closeReason(session.handleFrame(ping(24), 0, 0)), ReasonCode.RateLimited);
   });
 });
 

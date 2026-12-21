@@ -201,6 +201,74 @@
         color: var(--hud-dim);
       }
 
+      #look-settings {
+        display: grid;
+        gap: 6px;
+        margin-top: 14px;
+        cursor: default;
+        font-size: 12px;
+        color: var(--hud-dim);
+      }
+
+      #look-settings label {
+        display: grid;
+        grid-template-columns: 11em 12em 3.5em;
+        align-items: center;
+        gap: 10px;
+        text-align: left;
+      }
+
+      #look-settings output {
+        color: var(--hud-fg);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* ---- Network (Phase 4). Text-only panels: see Netgraph.ts ---- */
+      #netgraph {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        padding: 10px 14px;
+        min-width: 300px;
+        background: rgba(8, 11, 15, 0.72);
+        border: 1px solid rgba(79, 209, 197, 0.25);
+        border-radius: 4px;
+        color: var(--hud-fg);
+        font-size: 11px;
+        line-height: 1.5;
+        pointer-events: none;
+        user-select: none;
+        white-space: pre;
+      }
+
+      #netgraph[hidden],
+      #net-status[hidden] {
+        display: none;
+      }
+
+      #net-status {
+        position: absolute;
+        top: 18px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 10px 18px;
+        background: rgba(18, 12, 6, 0.86);
+        border: 1px solid rgba(216, 180, 92, 0.5);
+        border-radius: 4px;
+        color: #f0d9a0;
+        font-size: 13px;
+        line-height: 1.5;
+        text-align: center;
+        white-space: pre-line;
+        pointer-events: none;
+        z-index: 5;
+      }
+
+      #net-status[data-status="disconnected"] {
+        border-color: rgba(224, 106, 106, 0.6);
+        color: #ffb4b4;
+      }
+
       /* ---- Fatal error panel ---- */
       #fatal {
         position: absolute;
@@ -226,7 +294,7 @@
       <div id="controls-hint" data-testid="controls-hint">
         WASD move &nbsp;·&nbsp; Mouse look &nbsp;·&nbsp; LMB fire &nbsp;·&nbsp; RMB aim &nbsp;·&nbsp;
         R reload &nbsp;·&nbsp; Shift sprint &nbsp;·&nbsp; Alt walk &nbsp;·&nbsp; Space jump &nbsp;·&nbsp;
-        Ctrl/C crouch &nbsp;·&nbsp; Esc release cursor
+        Ctrl/C crouch &nbsp;·&nbsp; F3 debug &nbsp;·&nbsp; F4 netgraph &nbsp;·&nbsp; Esc release cursor
       </div>
       <div id="crosshair" data-testid="crosshair">
         <span class="v up"></span>
@@ -241,7 +309,21 @@
         <h1>NULLPOINT</h1>
         <p>Click to play</p>
         <p class="dim">Press Esc to release the cursor</p>
+        <div id="look-settings" data-testid="look-settings">
+          <label>
+            <span>Horizontal sensitivity</span>
+            <input type="range" name="look-horizontal" data-testid="look-horizontal" />
+            <output name="look-horizontal-value" data-testid="look-horizontal-value"></output>
+          </label>
+          <label>
+            <span>Vertical sensitivity</span>
+            <input type="range" name="look-vertical" data-testid="look-vertical" />
+            <output name="look-vertical-value" data-testid="look-vertical-value"></output>
+          </label>
+        </div>
       </div>
+      <div id="netgraph" data-testid="netgraph" hidden></div>
+      <div id="net-status" data-testid="net-status" hidden></div>
       <div id="fatal" data-testid="fatal" hidden></div>
     </div>
     <script type="module" src="/src/main.ts"></script>

@@ -10,11 +10,14 @@ import {
   LIMITS,
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
+  RESUME_TOKEN_BYTES,
   ReasonCode,
   SNAPSHOT_FLAG_FULL,
   SNAPSHOT_HZ,
   ServerMessageType,
   StateFlag,
+  WELCOME_FLAG_RESUMED,
+  checkClientFrameLength,
   closeCodeFor,
   decodeClientMessage,
   decodeServerMessage,
@@ -70,10 +73,17 @@ function expectClientReject(bytes: Uint8Array, reason: ReasonCode, note: string)
 
 describe("protocol constants", () => {
   it("matches the documented version and rates", () => {
-    assert.equal(PROTOCOL_VERSION, 1);
+    // v3 (Phase 4): session resumption tokens, NETWORK_PROTOCOL.md §10.
+    assert.equal(PROTOCOL_VERSION, 3);
     assert.equal(SIM_HZ, 60);
     assert.equal(SNAPSHOT_HZ, 20);
     assert.equal(MAX_FRAME_BYTES, 8192);
+  });
+
+  it("allocates Walk to bit 9 and reserves bits 10–15 (v2)", () => {
+    assert.equal(Button.Walk, 1 << 9);
+    assert.equal(BUTTON_RESERVED_MASK, 0xfc00);
+    for (const bit of Object.values(Button)) assert.equal(bit & BUTTON_RESERVED_MASK, 0, `bit ${bit} is reserved`);
   });
 
   it("maps reason codes onto the 4000-range close codes", () => {
@@ -156,14 +166,79 @@ describe("C_HELLO", () => {
     if (decoded.type === ClientMessageType.Hello) assert.equal(decoded.idToken, idToken);
   });
 
-  it("has the documented byte layout", () => {
+  it("has the documented v3 byte layout", () => {
+    const resumeToken = Uint8Array.from({ length: RESUME_TOKEN_BYTES }, (_, i) => i + 1);
     const bytes = encodeClientMessage({
       type: ClientMessageType.Hello,
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       idToken: "ab",
+      resumeToken,
     });
-    // type=0x01 | version u16 LE = 01 00 | length u16 LE = 02 00 | "ab"
-    assert.deepEqual([...bytes], [0x01, 0x01, 0x00, 0x02, 0x00, 0x61, 0x62]);
+    // type=0x01 | version u16 LE | length u16 LE = 02 00 | "ab" | resumeToken u8[16]
+    assert.deepEqual([...bytes], [0x01, PROTOCOL_VERSION, 0x00, 0x02, 0x00, 0x61, 0x62, ...resumeToken]);
+  });
+
+  it("round-trips a resume token, and reports an all-zero one as none", () => {
+    const resumeToken = Uint8Array.from({ length: RESUME_TOKEN_BYTES }, (_, i) => 255 - i);
+    const decoded = clientRoundTrip({ type: ClientMessageType.Hello, protocolVersion: PROTOCOL_VERSION, idToken: "t", resumeToken });
+    assert.ok(decoded.type === ClientMessageType.Hello);
+    assert.deepEqual(decoded.resumeToken, resumeToken);
+
+    const none = clientRoundTrip({
+      type: ClientMessageType.Hello,
+      protocolVersion: PROTOCOL_VERSION,
+      idToken: "t",
+      resumeToken: new Uint8Array(RESUME_TOKEN_BYTES),
+    });
+    assert.ok(none.type === ClientMessageType.Hello);
+    assert.equal(none.resumeToken, undefined);
+    // Absent encodes as the same sixteen zeros.
+    assert.equal(
+      encodeClientMessage({ type: ClientMessageType.Hello, protocolVersion: PROTOCOL_VERSION, idToken: "t" }).length,
+      3 + 2 + 1 + RESUME_TOKEN_BYTES,
+    );
+  });
+
+  it("refuses to encode a resume token of the wrong size", () => {
+    for (const length of [0, RESUME_TOKEN_BYTES - 1, RESUME_TOKEN_BYTES + 1]) {
+      assert.throws(
+        () =>
+          encodeClientMessage({
+            type: ClientMessageType.Hello,
+            protocolVersion: PROTOCOL_VERSION,
+            idToken: "t",
+            resumeToken: new Uint8Array(length),
+          }),
+        RangeError,
+      );
+    }
+  });
+
+  it("refuses an older client's hello as a version mismatch, not by its length", () => {
+    // A v2 hello: no resume token, so 5 + n bytes — short by v3's rule. Its
+    // client must hear that it is out of date, whatever its frame's length.
+    const v2 = new Uint8Array([0x01, 0x02, 0x00, 0x01, 0x00, 0x74]);
+    assert.ok(checkClientFrameLength(ClientMessageType.Hello, v2).ok, "the length rule leaves another version to the decoder");
+    expectClientReject(v2, ReasonCode.VersionMismatch, "v2 hello");
+  });
+
+  it("refuses a newer client's hello as a version mismatch, not by its length", () => {
+    // The reverse: a later version's hello, longer than v3's — as v3's was
+    // longer than v2's, which a v2 server refused as "type 0x1 declares 12
+    // bytes, frame is 28".
+    const thisLayout = encodeClientMessage({ type: ClientMessageType.Hello, protocolVersion: PROTOCOL_VERSION + 1, idToken: "t" });
+    const newer = Uint8Array.from([...thisLayout, ...new Uint8Array(RESUME_TOKEN_BYTES)]);
+    assert.ok(checkClientFrameLength(ClientMessageType.Hello, newer).ok, "the length rule leaves another version to the decoder");
+    expectClientReject(newer, ReasonCode.VersionMismatch, "newer hello");
+  });
+
+  it("still judges this version's hello by its length", () => {
+    const valid = encodeClientMessage({ type: ClientMessageType.Hello, protocolVersion: PROTOCOL_VERSION, idToken: "ab" });
+    const short = valid.subarray(0, valid.length - 1);
+    const result = checkClientFrameLength(ClientMessageType.Hello, short);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.reason, ReasonCode.BadLength);
+    expectClientReject(short, ReasonCode.BadLength, "one byte short of its resume token");
   });
 
   it("rejects a version mismatch", () => {
@@ -189,8 +264,10 @@ describe("C_HELLO", () => {
   });
 
   it("rejects a token length that overruns the frame", () => {
-    // Claims 0xFFFF bytes of token but supplies none.
-    const bytes = new Uint8Array([0x01, 0x01, 0x00, 0xff, 0xff]);
+    // Claims 0xFFFF bytes of token but supplies none — on this version, so it
+    // is the length that is judged.
+    const bytes = new Uint8Array(21);
+    bytes.set([0x01, PROTOCOL_VERSION, 0x00, 0xff, 0xff]);
     expectClientReject(bytes, ReasonCode.BadLength, "lying length prefix");
   });
 
@@ -418,10 +495,39 @@ describe("S_WELCOME", () => {
     currentTick: 60,
     simHz: SIM_HZ,
     snapshotHz: SNAPSHOT_HZ,
+    mapId: "MAP01",
+    flags: 0,
+    resumeToken: Uint8Array.from({ length: RESUME_TOKEN_BYTES }, (_, i) => 0xa0 + i),
   } as const;
 
   it("round-trips", () => {
     assert.deepEqual(serverRoundTrip(welcome), welcome);
+  });
+
+  it("round-trips the resumed flag", () => {
+    const decoded = serverRoundTrip({ ...welcome, flags: WELCOME_FLAG_RESUMED });
+    assert.ok(decoded.type === ServerMessageType.Welcome);
+    assert.equal(decoded.flags, WELCOME_FLAG_RESUMED);
+  });
+
+  it("rejects reserved flag bits", () => {
+    for (const flags of [0x02, 0x80, 0xff]) {
+      const result = decodeServerMessage(encodeServerMessage({ ...welcome, flags }));
+      assert.equal(result.ok, false, `flags 0x${flags.toString(16)}`);
+      if (!result.ok) assert.equal(result.reason, ReasonCode.InvalidField);
+    }
+  });
+
+  it("refuses to encode a resume token of the wrong size", () => {
+    assert.throws(() => encodeServerMessage({ ...welcome, resumeToken: new Uint8Array(RESUME_TOKEN_BYTES - 1) }), RangeError);
+  });
+
+  it("refuses an older server's welcome as a version mismatch, not by its length", () => {
+    // A complete, valid v2 welcome: 17 + n bytes, no flags or token.
+    const v2 = new Uint8Array([0x81, 0x02, 0x00, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 60, 20, 0x01, 0x00, 0x41]);
+    const result = decodeServerMessage(v2);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.reason, ReasonCode.VersionMismatch);
   });
 
   it("round-trips the extreme player ids", () => {
@@ -431,27 +537,72 @@ describe("S_WELCOME", () => {
     }
   });
 
-  it("is exactly 15 bytes with the documented layout", () => {
-    const bytes = encodeServerMessage({ ...welcome, playerId: 1, serverTimeMs: 2, currentTick: 3 });
-    assert.equal(bytes.length, 15);
+  it("round-trips a map id at the 32-byte cap", () => {
+    const mapId = "M".repeat(LIMITS.mapIdMaxBytes);
+    const decoded = serverRoundTrip({ ...welcome, mapId });
+    if (decoded.type === ServerMessageType.Welcome) assert.equal(decoded.mapId, mapId);
+  });
+
+  it("is 15 + 2 + n + 1 + 16 bytes with the documented v3 layout", () => {
+    const bytes = encodeServerMessage({
+      ...welcome,
+      playerId: 1,
+      serverTimeMs: 2,
+      currentTick: 3,
+      mapId: "AB",
+      flags: WELCOME_FLAG_RESUMED,
+    });
+    assert.equal(bytes.length, 36);
     assert.deepEqual(
       [...bytes],
       [
         0x81, // type
-        0x01, 0x00, // protocolVersion u16 LE
+        PROTOCOL_VERSION, 0x00, // protocolVersion u16 LE
         0x01, 0x00, // playerId u16 LE
         0x02, 0x00, 0x00, 0x00, // serverTimeMs u32 LE
         0x03, 0x00, 0x00, 0x00, // currentTick u32 LE
         60, // simHz
         20, // snapshotHz
+        0x02, 0x00, // mapId length u16 LE
+        0x41, 0x42, // "AB"
+        0x01, // flags: RESUMED
+        ...welcome.resumeToken, // resumeToken u8[16]
       ],
     );
   });
 
-  it("rejects a welcome of the wrong length", () => {
-    const result = decodeServerMessage(new Uint8Array(14).fill(0).map((_, i) => (i === 0 ? 0x81 : 0)));
+  it("rejects a welcome of this version shorter than the minimum", () => {
+    for (const length of [14, 15, 17, 18, 34]) {
+      const bytes = new Uint8Array(length);
+      bytes[0] = 0x81;
+      bytes[1] = PROTOCOL_VERSION;
+      const result = decodeServerMessage(bytes);
+      assert.equal(result.ok, false, `${length} bytes`);
+      if (!result.ok) assert.equal(result.reason, ReasonCode.BadLength);
+    }
+  });
+
+  it("rejects a welcome one byte over its declared map id", () => {
+    const bytes = encodeServerMessage(welcome);
+    const longer = new Uint8Array(bytes.length + 1);
+    longer.set(bytes);
+    const result = decodeServerMessage(longer);
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.reason, ReasonCode.BadLength);
+  });
+
+  it("rejects an empty map id by length: 34 bytes is under the 35-byte minimum", () => {
+    const bytes = new Uint8Array(34);
+    bytes[0] = 0x81;
+    bytes[1] = PROTOCOL_VERSION;
+    // mapId length prefix at offset 15 is zero.
+    const result = decodeServerMessage(bytes);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.reason, ReasonCode.BadLength);
+  });
+
+  it("refuses to encode a map id over 32 bytes", () => {
+    assert.throws(() => encodeServerMessage({ ...welcome, mapId: "M".repeat(33) }), RangeError);
   });
 });
 

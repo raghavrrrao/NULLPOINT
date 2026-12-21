@@ -11,18 +11,25 @@ import {
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
   RESERVED_CLIENT_IDS,
+  RESUME_TOKEN_BYTES,
   RESERVED_SERVER_IDS,
   ReasonCode,
   SNAPSHOT_FLAG_RESERVED_MASK,
   STATE_FLAG_RESERVED_MASK,
   ServerMessageType,
+  VERSION_PREFIX_BYTES,
+  WELCOME_FLAG_RESERVED_MASK,
+  WELCOME_MIN_BYTES,
 } from "./constants.ts";
 import { ByteReader, ByteWriter, ReadOverrunError } from "./cursor.ts";
 import { decodeFailure, decodeSuccess, type ClientMessage, type DecodeResult, type EntityState, type ServerMessage } from "./messages.ts";
 import { decodePitch, decodeYaw, encodePitch, encodeYaw } from "./quantise.ts";
 
+/** The "no token" value of `C_HELLO.resumeToken`. */
+const NO_RESUME_TOKEN = new Uint8Array(RESUME_TOKEN_BYTES);
+
 /**
- * Protocol v1 encode/decode.
+ * Protocol v3 encode/decode.
  *
  * Decoding **never throws**. §6 requires a clean close with a reason code for
  * every malformed frame and forbids throwing out of the read path, so every
@@ -83,6 +90,7 @@ export function encodeClientMessage(message: ClientMessage): Uint8Array {
       writer.u8(ClientMessageType.Hello);
       writer.u16(message.protocolVersion);
       writer.str(message.idToken, LIMITS.idTokenMaxBytes);
+      writer.raw(message.resumeToken ?? NO_RESUME_TOKEN, RESUME_TOKEN_BYTES);
       break;
 
     case ClientMessageType.Input:
@@ -120,6 +128,9 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
       writer.u32(message.currentTick);
       writer.u8(message.simHz);
       writer.u8(message.snapshotHz);
+      writer.str(message.mapId, LIMITS.mapIdMaxBytes);
+      writer.u8(message.flags);
+      writer.raw(message.resumeToken, RESUME_TOKEN_BYTES);
       break;
 
     case ServerMessageType.Reject:
@@ -234,18 +245,7 @@ export function decodeServerMessage(bytes: Uint8Array): DecodeResult<ServerMessa
   try {
     switch (type) {
       case ServerMessageType.Welcome:
-        return decodeFixed(bytes, FIXED_SIZES.welcome, (reader) => {
-          reader.u8();
-          return {
-            type: ServerMessageType.Welcome,
-            protocolVersion: reader.u16(),
-            playerId: reader.u16(),
-            serverTimeMs: reader.u32(),
-            currentTick: reader.u32(),
-            simHz: reader.u8(),
-            snapshotHz: reader.u8(),
-          } as const;
-        });
+        return decodeWelcome(bytes);
       case ServerMessageType.Reject:
         return decodeReject(bytes);
       case ServerMessageType.Snapshot:
@@ -307,29 +307,39 @@ function decodeFixed<T>(
 }
 
 function decodeHello(bytes: Uint8Array): DecodeResult<ClientMessage> {
-  if (bytes.byteLength < HELLO_MIN_BYTES) {
+  if (bytes.byteLength < VERSION_PREFIX_BYTES) {
     return decodeFailure(ReasonCode.BadLength, `C_HELLO needs ${HELLO_MIN_BYTES}+ bytes`);
   }
   const reader = new ByteReader(bytes);
   reader.u8();
   const protocolVersion = reader.u16();
-  const idToken = reader.str(LIMITS.idTokenMaxBytes);
-
-  if (reader.remaining !== 0) {
-    return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after C_HELLO`);
-  }
-  // Version is checked before the token: a client on the wrong version has no
-  // business being told anything about its credentials.
+  // The version comes first, before anything its layout decides: another
+  // version's hello is laid out differently, and its client must be told it is
+  // out of date — not that its frame is the wrong length. A client on the wrong
+  // version is also told nothing about its credentials.
   if (protocolVersion !== PROTOCOL_VERSION) {
     return decodeFailure(
       ReasonCode.VersionMismatch,
       `protocol ${protocolVersion}, server speaks ${PROTOCOL_VERSION}`,
     );
   }
+  if (bytes.byteLength < HELLO_MIN_BYTES) {
+    return decodeFailure(ReasonCode.BadLength, `C_HELLO needs ${HELLO_MIN_BYTES}+ bytes`);
+  }
+  const idToken = reader.str(LIMITS.idTokenMaxBytes);
+  const resumeToken = reader.raw(RESUME_TOKEN_BYTES);
+
+  if (reader.remaining !== 0) {
+    return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after C_HELLO`);
+  }
   if (idToken.length < LIMITS.idTokenMinBytes) {
     return decodeFailure(ReasonCode.AuthFailed, "empty idToken");
   }
-  return decodeSuccess({ type: ClientMessageType.Hello, protocolVersion, idToken });
+  return decodeSuccess(
+    resumeToken.some((byte) => byte !== 0)
+      ? { type: ClientMessageType.Hello, protocolVersion, idToken, resumeToken }
+      : { type: ClientMessageType.Hello, protocolVersion, idToken },
+  );
 }
 
 function decodeInput(bytes: Uint8Array): DecodeResult<ClientMessage> {
@@ -375,6 +385,53 @@ function decodeInput(bytes: Uint8Array): DecodeResult<ClientMessage> {
   }
 
   return decodeSuccess({ type: ClientMessageType.Input, ackSnapshotTick, commands });
+}
+
+function decodeWelcome(bytes: Uint8Array): DecodeResult<ServerMessage> {
+  if (bytes.byteLength < VERSION_PREFIX_BYTES) {
+    return decodeFailure(ReasonCode.BadLength, `S_WELCOME needs ${WELCOME_MIN_BYTES}+ bytes`);
+  }
+  const reader = new ByteReader(bytes);
+  reader.u8();
+  const protocolVersion = reader.u16();
+  // As with `C_HELLO`: another version's welcome is laid out differently, and
+  // what the client must hear is that the server is a different version.
+  if (protocolVersion !== PROTOCOL_VERSION) {
+    return decodeFailure(
+      ReasonCode.VersionMismatch,
+      `server speaks protocol ${protocolVersion}, this client ${PROTOCOL_VERSION}`,
+    );
+  }
+  if (bytes.byteLength < WELCOME_MIN_BYTES) {
+    return decodeFailure(ReasonCode.BadLength, `S_WELCOME needs ${WELCOME_MIN_BYTES}+ bytes`);
+  }
+  const playerId = reader.u16();
+  const serverTimeMs = reader.u32();
+  const currentTick = reader.u32();
+  const simHz = reader.u8();
+  const snapshotHz = reader.u8();
+  const mapId = reader.str(LIMITS.mapIdMaxBytes);
+  const flags = reader.u8();
+  const resumeToken = reader.raw(RESUME_TOKEN_BYTES);
+  // An empty map id cannot get here: it leaves the frame under the minimum.
+  if (reader.remaining !== 0) {
+    return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after S_WELCOME`);
+  }
+  if ((flags & WELCOME_FLAG_RESERVED_MASK) !== 0) {
+    return decodeFailure(ReasonCode.InvalidField, `S_WELCOME flags 0x${flags.toString(16)} set reserved bits`);
+  }
+  return decodeSuccess({
+    type: ServerMessageType.Welcome,
+    protocolVersion,
+    playerId,
+    serverTimeMs,
+    currentTick,
+    simHz,
+    snapshotHz,
+    mapId,
+    flags,
+    resumeToken,
+  });
 }
 
 function decodeReject(bytes: Uint8Array): DecodeResult<ServerMessage> {

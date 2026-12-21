@@ -167,7 +167,10 @@ before(async () => {
   await initPhysics();
   world = new ServerWorld(MAP01_GAMEPLAY);
   clock = new ManualClock();
-  server = new GameServer(world, { port: 0, devAuth: true, clock });
+  // Resumption off (a grace of 0): every test here shares one server and ends
+  // its clients by dropping the socket, which this suite asserts removes the
+  // player at once — v2's behaviour. Resumption is `resume.test.ts`'s.
+  server = new GameServer(world, { port: 0, devAuth: true, clock, resumeGraceMs: 0 });
   port = await server.ready();
   server.start();
 });
@@ -211,18 +214,18 @@ describe("rate limits (§6 step 7)", () => {
   it("closes a ping flood with 4007", async () => {
     const client = await Client.connect();
     await client.handshake();
-    // The clock is frozen, so no token refills: the 9th ping must breach.
-    for (let i = 0; i < 9; i++) client.send(ping(i));
+    // The clock is frozen, so no token refills: the 25th ping must breach.
+    for (let i = 0; i < 25; i++) client.send(ping(i));
     assert.equal(await client.closed(), closeCodeFor(ReasonCode.RateLimited));
     assert.equal(client.rejectReason(), ReasonCode.RateLimited);
-    // The eight within the burst were answered before the breach.
-    assert.equal(client.messages.filter((m) => m.type === ServerMessageType.Pong).length, 8);
+    // The 24 within the burst were answered before the breach.
+    assert.equal(client.messages.filter((m) => m.type === ServerMessageType.Pong).length, 24);
   });
 
   it("closes an input flood with 4007", async () => {
     const client = await Client.connect();
     await client.handshake();
-    for (let sequence = 1; sequence <= 121; sequence++) {
+    for (let sequence = 1; sequence <= 721; sequence++) {
       client.send(
         encodeClientMessage({
           type: ClientMessageType.Input,
@@ -541,8 +544,9 @@ describe("fail-safe (SEC-6)", () => {
     const client = await Client.connect({ port: ownPort });
     await client.handshake();
 
-    // Simulate a server bug inside the simulation step.
-    (ownWorld as unknown as { step: () => void }).step = () => {
+    // Simulate a server bug inside the tick, in the one physics call every
+    // tick makes.
+    (ownWorld as unknown as { syncColliders: () => void }).syncColliders = () => {
       throw new Error("injected simulation fault");
     };
     ownClock.advance(50);

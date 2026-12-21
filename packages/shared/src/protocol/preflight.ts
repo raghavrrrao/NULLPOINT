@@ -5,8 +5,10 @@ import {
   INPUT_COMMAND_BYTES,
   INPUT_HEADER_BYTES,
   MAX_FRAME_BYTES,
+  PROTOCOL_VERSION,
   ReasonCode,
   RESERVED_CLIENT_IDS,
+  VERSION_PREFIX_BYTES,
 } from "./constants.ts";
 import { ByteReader } from "./cursor.ts";
 import { decodeFailure, decodeSuccess, type DecodeResult } from "./messages.ts";
@@ -63,12 +65,20 @@ export function checkClientFrameLength(type: ClientMessageType, bytes: Uint8Arra
 
   switch (type) {
     case ClientMessageType.Hello: {
+      // Only this version's layout is judged here. A hello declaring another
+      // version is laid out differently, so its length means nothing to this
+      // rule; it goes on to the decoder, which refuses it first thing with
+      // REASON_VERSION_MISMATCH — what its client needs to hear (§6, step 6).
+      if (length >= VERSION_PREFIX_BYTES) {
+        const declared = new ByteReader(bytes.subarray(1, VERSION_PREFIX_BYTES)).u16();
+        if (declared !== PROTOCOL_VERSION) return decodeSuccess(true);
+      }
       if (length < HELLO_MIN_BYTES) {
         return decodeFailure(ReasonCode.BadLength, `C_HELLO needs ${HELLO_MIN_BYTES}+ bytes`);
       }
       // The token's u16 length prefix at offset 3, read through `ByteReader` so
       // byte order stays decided in one place (`cursor.ts`).
-      expected = HELLO_MIN_BYTES + new ByteReader(bytes.subarray(3, HELLO_MIN_BYTES)).u16();
+      expected = HELLO_MIN_BYTES + new ByteReader(bytes.subarray(3, 5)).u16();
       break;
     }
     case ClientMessageType.Input: {

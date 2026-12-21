@@ -26,10 +26,13 @@ import { Renderer } from "../render/Renderer.ts";
 import { createSceneEnvironment, type SceneEnvironment } from "../render/SceneEnvironment.ts";
 import { ThirdPersonCamera } from "../render/ThirdPersonCamera.ts";
 import { DebugHud } from "../ui/DebugHud.ts";
+import { LookSettingsPanel } from "../ui/LookSettingsPanel.ts";
+import { LookSettingsStore, type SettingsStorage } from "../settings/lookSettings.ts";
 import { Arena } from "../world/Arena.ts";
-import { resolveMap } from "../map/index.ts";
 import type { MapDefinition, SpawnPoint } from "../map/types.ts";
+import type { NetworkSession } from "../net/NetworkSession.ts";
 import { GameLoop } from "./GameLoop.ts";
+import { NetworkPlay } from "./NetworkPlay.ts";
 
 const log = createLogger("game");
 
@@ -40,6 +43,19 @@ export interface GameElements {
   readonly crosshair: HTMLElement;
   readonly hitMarker: HTMLElement;
   readonly ammo: HTMLElement;
+  readonly netgraph: HTMLElement;
+  readonly netStatus: HTMLElement;
+  /** The mouse-sensitivity sliders on the overlay. */
+  readonly lookSettings: HTMLElement;
+}
+
+/** `localStorage`, or nothing where reading the property itself throws (a blocked origin). */
+function browserStorage(): SettingsStorage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -57,6 +73,7 @@ export class Game {
   private readonly arena: Arena;
   private readonly player: Player;
   private readonly camera: ThirdPersonCamera;
+  private readonly lookSettings: LookSettingsPanel;
   private readonly input: InputManager;
   private readonly hud: DebugHud;
   private readonly hudBody: HTMLElement;
@@ -78,16 +95,23 @@ export class Game {
   private readonly characterSource: string;
   private readonly map: MapDefinition;
   private readonly spawn: SpawnPoint;
+  /** Networked play, or `null` for the single-player sandbox. */
+  private readonly net: NetworkPlay | null;
 
   private constructor(
     elements: GameElements,
     physics: PhysicsWorld,
     asset: CharacterAsset,
-    map: MapDefinition,
+    loaded: MapDefinition,
+    session: NetworkSession | null,
   ) {
     this.elements = elements;
     this.physics = physics;
     this.characterSource = asset.source === "placeholder" ? "PLACEHOLDER (procedural)" : "GLB";
+    // Training targets and bots are client-side combat sandbox entities: the
+    // client deciding their hits is fine alone and wrong in a match, so
+    // networked play has neither until Phase 5 puts combat on the server.
+    const map = session === null ? loaded : { ...loaded, targets: [], bots: [] };
     this.map = map;
 
     // A map always has at least one spawn; the first is the local player's.
@@ -110,7 +134,10 @@ export class Game {
     // Without this the camera collides with the character it is following: the
     // boom sweep starts at the pivot, which sits inside the player's capsule.
     this.camera.ignoreCollider(this.player.characterCollider);
-    this.camera.applyMouseDelta(-spawn.yaw / CAMERA_CONFIG.sensitivity, 0);
+    this.camera.turnBy(spawn.yaw);
+    this.lookSettings = new LookSettingsPanel(elements.lookSettings, new LookSettingsStore(browserStorage()), (look) =>
+      this.camera.setLookSensitivity(CAMERA_CONFIG.sensitivity * look.horizontal, CAMERA_CONFIG.sensitivity * look.vertical),
+    );
     this.camera.snapTo(spawn.position.x, spawn.position.y, spawn.position.z, CAMERA_CONFIG.pivotHeight);
 
     this.audio = createAudioSystem();
@@ -149,8 +176,12 @@ export class Game {
     this.input = new InputManager(this.renderer.domElement);
     this.input.onPointerLockChanged(({ locked }) => {
       elements.lockOverlay.hidden = locked;
+      if (!locked) return;
       // Browsers only allow audio to start from a user gesture.
-      if (locked) this.audio.resume();
+      this.audio.resume();
+      // A sensitivity slider keeps keyboard focus once the overlay is hidden,
+      // and the arrow keys would move it as well as the player.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     });
     elements.lockOverlay.addEventListener("click", () => {
       this.input.requestPointerLock();
@@ -167,21 +198,40 @@ export class Game {
     this.hud = new DebugHud(this.hudBody);
     window.addEventListener("keydown", this.onDebugKey);
 
+    this.net =
+      session === null
+        ? null
+        : new NetworkPlay({
+            session,
+            physics,
+            scene: this.environment.scene,
+            player: this.player,
+            aimSpeedMultiplier: this.weapon.definition.aimMoveSpeedMultiplier,
+            loadAsset: loadCharacterAsset,
+            onSpawn: (position, yaw) => {
+              this.camera.turnBy(wrapAngle(yaw - this.camera.yaw));
+              this.camera.snapTo(position.x, position.y, position.z, CAMERA_CONFIG.pivotHeight);
+            },
+            netgraph: elements.netgraph,
+            banner: elements.netStatus,
+          });
+
     this.loop = new GameLoop({
       fixedUpdate: (dt) => this.fixedUpdate(dt),
       render: (alpha, dt) => this.render(alpha, dt),
     });
   }
 
-  static async create(elements: GameElements): Promise<Game> {
+  /**
+   * @param session A session for networked play, not yet started — it joins
+   *                only a server running `map` — or nothing for the
+   *                single-player sandbox.
+   */
+  static async create(elements: GameElements, map: MapDefinition, session: NetworkSession | null = null): Promise<Game> {
     const physics = await PhysicsWorld.create();
     const asset = await loadCharacterAsset();
-    // `?map=` selects a map. Unknown ids fall back to the default rather than
-    // failing to start; the regression suites use it to load the training arena.
-    const requested = new URLSearchParams(window.location.search).get("map");
-    const map = resolveMap(requested);
-    const game = new Game(elements, physics, asset, map);
-    log.info(`game ready on map ${map.id} (${map.name})`);
+    const game = new Game(elements, physics, asset, map, session);
+    log.info(`game ready on map ${map.id} (${map.name})${session === null ? "" : ", networked"}`);
     return game;
   }
 
@@ -203,6 +253,16 @@ export class Game {
   private fixedUpdate(dt: number): void {
     const started = performance.now();
 
+    if (this.net !== null) {
+      this.net.beforeTick();
+      if (!this.net.spawned) {
+        // Not on the server yet: nothing to predict.
+        this.input.endTick();
+        this.physicsMs = performance.now() - started;
+        return;
+      }
+    }
+
     this.input.sampleIntent(this.camera.viewYaw, this.intent);
     // Aiming slows the character. The multiplier rides on the intent so the
     // movement simulation never has to know a weapon exists.
@@ -221,7 +281,13 @@ export class Game {
       this.intent.aim = false;
     }
 
-    this.player.fixedUpdate(this.intent, dt);
+    if (this.net !== null) {
+      // The command, not the raw intent: quantised as the server will see it,
+      // and turned back into an intent by the same function the server uses.
+      this.net.predict(this.intent, this.input.isHeld(InputAction.Fire), this.camera.viewYaw, this.camera.viewPitch, dt);
+    } else {
+      this.player.fixedUpdate(this.intent, dt);
+    }
 
     if (this.combatant.fixedUpdate(dt)) {
       const point = this.combatant.spawnPoint;
@@ -230,7 +296,10 @@ export class Game {
 
     // Refreshes the query pipeline the camera, headroom and hitscan read from.
     // Stepped before the weapon so shots trace against this tick's positions.
-    this.physics.step();
+    // Networked play only syncs: nothing but the map may enter the broad phase
+    // there, or prediction stops matching the server (`PhysicsWorld.syncColliders`).
+    if (this.net !== null) this.physics.syncColliders();
+    else this.physics.step();
 
     this.renderer.camera.getWorldPosition(this.cameraWorldPosition);
     this.renderer.camera.getWorldDirection(this.cameraWorldDirection);
@@ -283,6 +352,7 @@ export class Game {
     this.weapon.render(dt);
     this.arena.update(dt);
     for (const bot of this.bots) bot.render(dt);
+    this.net?.frame(dt, performance.now());
 
     const p = this.player.object.position;
     this.camera.update(
@@ -356,10 +426,13 @@ export class Game {
       cameraPitch: this.camera.pitch,
       cameraBoom: this.camera.boomDistance,
       cameraLift: this.camera.lift,
+      lookSensitivity: this.camera.lookSensitivity,
+      lookSettings: this.lookSettings.settings,
       cameraPosition: this.renderer.camera.position.toArray(),
       fps: this.fps.fps,
       drawCalls: this.renderer.drawCalls,
       characterSource: this.characterSource,
+      net: this.net?.inspect() ?? null,
       mapId: this.map.id,
       mapName: this.map.name,
       mapBounds: this.map.bounds,
@@ -481,6 +554,10 @@ export class Game {
     this.player.state.velocity.x = 0;
     this.player.state.velocity.y = 0;
     this.player.state.velocity.z = 0;
+    // The capsule goes too, so the next tick solves from the new place. In
+    // networked play the server never hears of this: it is how the tests make
+    // prediction wrong on purpose and watch reconciliation put it right.
+    this.player.motor.placeAtState();
   }
 
   hideOverlay(): void {
@@ -493,6 +570,7 @@ export class Game {
     this.input.dispose();
     this.weapon.dispose();
     this.audio.dispose();
+    this.net?.dispose();
     this.player.dispose();
     this.arena.dispose();
     this.renderer.dispose();

@@ -1,8 +1,10 @@
 # NETWORK_PROTOCOL.md — NULLPOINT
 
-**`PROTOCOL_VERSION = 1`**
+**`PROTOCOL_VERSION = 3`**
 
-> **Status:** Specification for the planned protocol. Nothing is implemented yet.
+> **Status:** Implemented. Handshake, ping and leave (Phase 3); input, delta
+> snapshots, join and leave, session resumption (Phase 4). The reserved ids
+> (`0x05`, `0x87`, `0x88`) and the `health` field are not.
 > **This document is normative.** Code follows it. If code and document disagree,
 > the document is corrected in the same change that corrects the code.
 > Message shapes that depend on undecided design are marked **OPEN** and
@@ -47,11 +49,15 @@ angles **radians**, both in the Y-up right-handed frame defined in `CLAUDE.md`.
 | -------- | -------- | ------- |
 | Yaw | `u16` | `round(wrap(yaw) / (2π) * 65536) & 0xFFFF` |
 | Pitch | `i16` | `round(clamp(pitch, −π/2, π/2) / (π/2) * 32767)` |
-| Position | `f32` per axis | No quantisation in v1 |
-| Velocity | `f32` per axis | No quantisation in v1 |
+| Position | `f32` per axis | No quantisation |
+| Velocity | `f32` per axis | No quantisation |
 
-Position/velocity quantisation to fixed-point is a deliberate **Phase 4
-optimisation**, not a v1 feature. Adding it bumps `PROTOCOL_VERSION`.
+**Position and velocity stay `f32`** — decided in Phase 4 against measurement
+(§8): a full room costs ≈ 5 KiB/s per client, which needs no squeezing, and the
+simulation itself rounds position and velocity to `f32` at the end of every
+tick, so a client adopting a snapshot holds *exactly* the server's state. A
+fixed-point encoding would lose that and buy bytes nobody needs. Revisiting it
+bumps `PROTOCOL_VERSION`.
 
 ---
 
@@ -101,16 +107,20 @@ client                                            server
   │  WebSocket open (wss://)                         │
   ├─────────────────────────────────────────────────►│
   │                                                  │
-  │  C_HELLO { version, idToken }                    │
+  │  C_HELLO { version, idToken, resumeToken }       │
   ├─────────────────────────────────────────────────►│
   │                                   verify version │
   │                          verify token (Admin SDK)│
+  │           resume a suspended player (§3.1), else │
   │                                  assign playerId │
-  │  S_WELCOME { playerId, serverTime, tick, rates } │
+  │  S_WELCOME { playerId, serverTime, tick, rates,  │
+  │              mapId, flags, resumeToken }         │
   │◄─────────────────────────────────────────────────┤
   │        …or S_REJECT { reason } then close        │
+  │  S_PLAYER_JOIN × every player, newcomer included │
+  │◄─────────────────────────────────────────────────┤
   │                                                  │
-  │  C_INPUT  (INPUT_HZ = 60)      ──────────────────►│
+  │  C_INPUT  (≤ INPUT_HZ = 60)    ──────────────────►│
   │  S_SNAPSHOT (SNAPSHOT_HZ = 20) ◄──────────────────│
   │  C_PING / S_PONG               ◄─────────────────►│
   │                                                  │
@@ -126,13 +136,51 @@ Rules:
 - A connection that has not sent `C_HELLO` within **5000 ms** of opening is
   closed with `REASON_HANDSHAKE_TIMEOUT`.
 - A connection sending nothing for **10000 ms** after handshake is closed with
-  `REASON_TIMEOUT`.
+  `REASON_TIMEOUT`. Its player is suspended, not removed (§3.1).
 - The server may close at any time; the client must handle close without
   throwing and must not auto-reconnect in a tight loop.
 - A room holds at most **`MAX_PLAYERS_PER_ROOM` = 8** players (Q1). A
   `C_HELLO` that passes authentication while the room is full is refused with
   `REASON_ROOM_FULL`. Capacity is checked *after* authentication, so an
   unauthenticated client learns nothing about the room.
+- **Order after the welcome.** `S_WELCOME`, then one `S_PLAYER_JOIN` for every
+  player in the room — the newcomer's own included, which is how it learns the
+  name the server settled on (§5.5) — then snapshots. Everyone already present
+  receives an `S_PLAYER_JOIN` for the newcomer. A connection still handshaking
+  receives no room traffic.
+
+**Client rules.** The browser client follows these; they are what "must not
+auto-reconnect in a tight loop" means in practice.
+
+- It gives up on a connection with no `S_WELCOME` **5000 ms** after it began
+  connecting, and closes it. The time is the server's to answer in, so time
+  the page itself was stalled does not count: a timeout that runs more than
+  500 ms late waits 1000 ms more first, so a welcome that arrived meanwhile is
+  read before the client gives up.
+- It closes with `4000 + reasonCode` when the *server* breaks this document —
+  an undecodable frame (the decoder's reason), a second `S_WELCOME`
+  (`REASON_PROTOCOL_ERROR`), or an `S_WELCOME` whose `protocolVersion`,
+  `simHz` or `snapshotHz` differs from its own (`REASON_VERSION_MISMATCH`).
+- It does **not** reconnect after `REASON_NORMAL`, `REASON_VERSION_MISMATCH`,
+  `REASON_AUTH_FAILED`, `REASON_KICKED` or any protocol violation (codes 1 and
+  3–7): the same connection would fail the same way. Nor when any welcome —
+  the first included — names a different `mapId` from the map it has built
+  (§5.1); it leaves with `C_LEAVE` instead.
+- It sends `C_PING` every `PING_INTERVAL_MS` (500 ms) from a timer, **and**
+  whenever a snapshot arrives and no ping has gone for 1000 ms. A browser
+  throttles a background tab's timers (Chrome: one wake-up a minute, for a tab
+  hidden five minutes) but still delivers its socket's messages, so the
+  snapshots keep a hidden tab inside the idle timeout. It is never more than
+  the timer alone would send.
+- It offers the latest resume token it holds in every `C_HELLO` (§3.1).
+- It builds its world and draws its first frame **before** it connects.
+  Building and compiling shaders can hold a browser's main thread for seconds,
+  and a connected client that falls silent for the idle timeout is
+  disconnected.
+- After anything else — including a transport close with no reason, which is
+  how a browser reports the HTTP refusals below — it retries with exponential
+  backoff: 1 s, doubling to a 15 s cap, ±20 % jitter, reset once a connection
+  reaches `S_WELCOME`. After `REASON_ROOM_FULL`, never sooner than 5 s.
 
 **Admission before the protocol.** Two refusals happen in the HTTP upgrade,
 before a WebSocket exists, so they carry no `S_REJECT` and no reason code:
@@ -145,6 +193,69 @@ before a WebSocket exists, so they carry no `S_REJECT` and no reason code:
 A client treats `503` as "try again later" and `403` as a configuration error,
 and auto-reconnects after neither in a tight loop.
 
+### 3.1 Session resumption (v3)
+
+A connection can end without its player meaning to leave. A browser throttles
+or freezes a tab in the background, and either can outlast the idle timeout.
+A laptop sleeps. A link drops. Resumption lets the same browser tab take its
+player back where it stood, instead of joining again at a spawn. The server
+stays authoritative throughout: what is resumed is the server's own state of
+the player, never anything the client reports.
+
+- **Token.** Every `S_WELCOME` carries a 16-byte `resumeToken`. It is drawn
+  from a cryptographically secure generator, fresh on every welcome, and means
+  something only to the server that issued it. The client offers the latest
+  one it holds in `C_HELLO`'s `resumeToken`; all zeros means none.
+- **Suspension.** Exactly two endings *suspend* the player instead of removing
+  them: the transport closing with any code but `1001`, and `REASON_TIMEOUT`.
+  A suspended player:
+  - stays in the world as the server last simulated them;
+  - is simulated with no input, so they stand where they stopped;
+  - still counts towards `MAX_PLAYERS_PER_ROOM`;
+  - is not announced: nobody is sent an `S_PLAYER_LEAVE`.
+
+  Anything queued on the old connection is discarded.
+- **Removal at once.** Every other ending removes the player and sends
+  `S_PLAYER_LEAVE`:
+  - `C_LEAVE`;
+  - a transport close with **`1001`**, "going away" (RFC 6455 §7.4.1). A
+    browser sends this as its page closes, reloads or navigates away, even when
+    the page sent nothing first;
+  - any refusal of what the client sent (§6);
+  - a socket error;
+  - `REASON_SERVER_SHUTDOWN`.
+- **Grace.** A player not resumed within **`RESUME_GRACE_MS` = 120 000 ms** is
+  removed, and `S_PLAYER_LEAVE` is sent with `REASON_TIMEOUT`.
+- **Resuming.** After authentication, a `C_HELLO` whose token names a
+  suspended, unexpired player resumes that player. The offered token is spent.
+  The `S_WELCOME` carries:
+  - the same `playerId`;
+  - the `RESUMED` flag;
+  - a fresh token.
+
+  The server's state of the player is untouched, and the client adopts it from
+  the snapshots, as on any join. The new connection starts afresh:
+  - its first snapshot is `FULL`;
+  - its `C_INPUT` sequences are its own (§4.2), and `ackInputSequence` is 0
+    until its first command;
+  - the player is held until that first command arrives.
+
+  The resumer is sent `S_PLAYER_JOIN` for everyone, itself included, in §3's
+  order; nobody else is sent anything. A resume is admitted into a full room,
+  because the player already holds a place there.
+- **No resume.** A token that is all zeros, unknown, expired, already spent,
+  or names a player who is still connected joins a new player, exactly as if
+  no token had been offered. It is never an error and never a rejection.
+- **Client storage.** The browser client keeps the latest token in tab-scoped
+  storage (`sessionStorage`), keyed by server URL. That way it survives a
+  reload of the tab, and no other tab offers it. The client forgets the token
+  once it has sent `C_LEAVE`, and when it gives up for good.
+
+> **Phase 7:** with real identities, a resume must also match the verified
+> uid of the player it names (`PROJECT.md` A-9). Until TLS (Phase 10), the
+> token crosses the loopback link in the clear, as the development ID token
+> does.
+
 ---
 
 ## 4. Client → Server messages
@@ -156,8 +267,12 @@ and auto-reconnects after neither in a tight loop.
 | 0 | `u8` | `type` = `0x01` | |
 | 1 | `u16` | `protocolVersion` | Must equal server's `PROTOCOL_VERSION` |
 | 3 | `str(n)` | `idToken` | Firebase ID token (JWT), UTF-8. Max **4096** bytes |
+| 5 + n | 16 bytes | `resumeToken` | From the latest `S_WELCOME` (v3, §3.1). All zeros = none |
 
-Minimum size 5 bytes. Anything shorter → disconnect.
+Size `21 + n` bytes, so at least **21**. Anything shorter, or a length that does
+not match the `idToken` length prefix → disconnect `REASON_BAD_LENGTH`. A
+`protocolVersion` other than the server's is refused with
+`REASON_VERSION_MISMATCH` **before** the length is judged (§6, step 6).
 
 The server **verifies the token with the Firebase Admin SDK** before admitting
 the connection. Until verification succeeds the connection has no identity and
@@ -172,7 +287,9 @@ client-supplied field.
 wire format from Phase 3, but Firebase Admin SDK verification does not land
 until **Phase 7** (`PROJECT_STATUS.md`). Between those phases the server runs an
 explicit development auth mode that accepts a local dev token and assigns a
-throwaway identity. That mode is gated behind an environment flag, is refused
+throwaway identity. In that mode the token text doubles as the *requested*
+display name, so two local browsers can tell each other apart; it is untrusted
+and the server sanitises it exactly as §5.5 describes. That mode is gated behind an environment flag, is refused
 when the server starts in production mode, and ceases to be a valid path at
 Phase 7. This is a scheduling decision, not a protocol variation: **the wire
 format is identical in both modes**, and `REASON_AUTH_FAILED` is implemented and
@@ -180,8 +297,12 @@ exercised from Phase 3 onward.
 
 ### 4.2 `C_INPUT` (`0x02`)
 
-Sent at `INPUT_HZ` (60). Carries the most recent commands **redundantly** so a
-single dropped frame does not create a gap the server must wait out.
+The client produces one `InputCommand` per simulation tick (`INPUT_HZ` = 60)
+and sends **at most one `C_INPUT` per rendered frame, and only when there is a
+new command** — so at most 60 a second in steady state, fewer when frames are
+slower than ticks. Each message carries every command made since the last one
+plus up to **3** before them, **redundantly**, so a dropped message does not
+create a gap the server must wait out; at most **8** in all.
 
 | Offset | Type | Field | Notes |
 | ------ | ---- | ----- | ----- |
@@ -201,10 +322,14 @@ Total size: `6 + commandCount * 10` bytes. A mismatch → disconnect.
 | 6 | `u16` | `yaw` | Quantised, §1.2 |
 | 8 | `i16` | `pitch` | Quantised and clamped, §1.2 |
 
-Commands are ordered oldest → newest. The server applies **at most one command
-per player per tick** and ignores any command whose `sequence` is at or below the
-last one it applied — overlap between consecutive messages is how the
-redundancy above works, so it is normal traffic, not an error.
+Commands are ordered oldest → newest. The server ignores any command whose
+`sequence` is at or below the last one it applied — overlap between consecutive
+messages is how the redundancy above works, so it is normal traffic, not an
+error — and applies **one command per player per tick**. A player whose input
+stopped arriving is *held*, not simulated, for up to **15 ticks** (250 ms); when
+input resumes, the server applies **at most one extra** command per tick until
+the held ticks are recovered. Past 15 ticks the player is simulated with no
+input, so going quiet cannot keep anyone in the air.
 
 **Out-of-order sequences disconnect** with `REASON_INVALID_FIELD` (§6.2):
 
@@ -228,9 +353,10 @@ the server's own tick and the measured RTT — a client cannot claim when it act
 | 4 | Jump |
 | 5 | Crouch |
 | 6 | Sprint |
-| 7 | Fire (**reserved until Phase 5**) |
-| 8 | Aim (**reserved until Phase 5**) |
-| 9–15 | Reserved — **must be zero**. Non-zero → disconnect |
+| 7 | Fire (**reserved until Phase 5** — carried, not acted on) |
+| 8 | Aim — acted on by movement since v2: the character turns to the aim and slows. Its combat meaning is Phase 5's |
+| 9 | Walk — the walk modifier (v2; movement modes confirmed by Q9) |
+| 10–15 | Reserved — **must be zero**. Non-zero → disconnect |
 
 > **OPEN (Q9):** additional movement abilities (dash, slide, mantle) would each
 > claim a bit here and bump `PROTOCOL_VERSION`.
@@ -251,7 +377,8 @@ only by the client to compute its own RTT.
 | ------ | ---- | ----- |
 | 0 | `u8` | `type` = `0x04` |
 
-Size 1 byte exactly. The server removes the player and closes with code `1000`.
+Size 1 byte exactly. The server removes the player at once — no suspension
+(§3.1) — and closes with code `1000`.
 
 ---
 
@@ -268,8 +395,20 @@ Size 1 byte exactly. The server removes the player and closes with code `1000`.
 | 9 | `u32` | `currentTick` | Server tick at send time |
 | 13 | `u8` | `simHz` | `SIM_HZ` (60) |
 | 14 | `u8` | `snapshotHz` | `SNAPSHOT_HZ` (20) |
+| 15 | `str(n)` | `mapId` | The map the server simulates (v2). **1–32** bytes |
+| 17 + n | `u8` | `flags` | v3. Bit 0 `RESUMED`: this welcome resumed a suspended player (§3.1). Bits 1–7 reserved, **must be zero** |
+| 18 + n | 16 bytes | `resumeToken` | v3. Offered in the next `C_HELLO` to take this player back (§3.1) |
 
-Size 15 bytes exactly.
+Size `34 + n` bytes, so at least **35**. A length that does not match the
+`mapId` length prefix → disconnect `REASON_BAD_LENGTH`. As with `C_HELLO`, the
+client checks `protocolVersion` before the length: a welcome from a server of
+another version is laid out differently, and what the client must report is
+`REASON_VERSION_MISMATCH`.
+
+The client plays only on the map named by `mapId`: predicting against geometry
+the server does not have would be wrong on every tick. The browser client builds
+its map before connecting (§3), so a client that has built a different map, or
+does not have this one, leaves without playing.
 
 `playerId` is `1`–`65534`. `0` is reserved for "none"/"world"; `65535` is
 reserved for "invalid". Ids are unique **within a room** and may be reused after
@@ -302,11 +441,29 @@ The core message. Sent at `SNAPSHOT_HZ` (20).
 | 19 | `[]` | `entities` | `entityCount` × `EntityState` |
 
 `ackInputSequence` is what drives client reconciliation (`ARCHITECTURE.md` §4.4).
+Its contract: **the recipient's own entity in this snapshot is its state
+immediately after the command `ackInputSequence` was applied**, and after
+nothing else. A player who has not yet sent a command has `ackInputSequence`
+`0` and is held, unmoving, where they were placed on joining, so a client
+starts predicting from exactly the state it was first told about. The one
+exception is §4.2's starvation window: a player simulated without input has
+moved past their last acknowledged command, and their client will correct.
 
-**Baselines.** A `FULL` snapshot is sent to a client on join, whenever it has not
-acknowledged a snapshot within **1000 ms**, and at least once every **5 seconds**
-regardless. A client that receives a delta whose `baselineTick` it no longer
-holds **discards it and waits** for the next `FULL` — it never guesses.
+Every snapshot carries **every** player in the room, the recipient included.
+
+**Baselines.** Chosen per recipient. A `FULL` snapshot is sent to a client:
+
+- until it has acknowledged a snapshot — so on joining;
+- whenever its newest acknowledgement is more than **1000 ms** old;
+- at least once every **5 seconds** regardless;
+- whenever the server no longer holds the acknowledged tick's state;
+- whenever the set of players differs from the baseline's — a delta can only
+  describe players the baseline has, so a join or a leave goes out as `FULL`.
+
+Otherwise the snapshot is a delta against the client's newest acknowledged
+tick. A client that receives a delta whose `baselineTick` it no longer holds
+**discards it and waits** for the next `FULL` — it never guesses. It also
+discards any snapshot older than the newest it has applied.
 
 **`EntityState` (variable length)**
 
@@ -362,8 +519,19 @@ Size 9 bytes exactly. `RTT = clientNow − clientTimeMs`.
 | 1 | `u16` | `playerId` | |
 | 3 | `str(n)` | `displayName` | From the **verified** token. Max **32** bytes |
 
-Sent for every player already present when a client joins, and for each player
-that joins afterwards.
+Sent for every player present when a client joins — the client itself included,
+in the order §3 gives — and for each player that joins afterwards.
+
+**`displayName` is untrusted text, and clients render it as text** (SEC-8). The
+server issues every name, and sanitises it first: Unicode NFC; control,
+invisible and bidirectional-override characters removed; runs of whitespace
+collapsed to one space and the ends trimmed; truncated to 32 bytes at a
+character boundary. A name with nothing printable left becomes
+`player-<playerId>`. Markup characters such as `<` survive as text — sanitising
+is not escaping — so a client **never** interprets a name as HTML: the browser
+client draws it with canvas `fillText` and DOM `textContent`, and sanitises it
+again on receipt. Until Phase 7 the requested name is the development token
+(§4.1).
 
 ### 5.6 `S_PLAYER_LEAVE` (`0x86`)
 
@@ -396,6 +564,12 @@ Every failure is a **clean close** — send `S_REJECT` where the connection is
 still usable, then `close(4000 + reasonCode)`. Never throw out of the read path.
 Never process a partially validated message.
 
+**Version before length (step 6, v3).** A `C_HELLO` whose `protocolVersion`
+(offset 1) is not the server's is not judged by this version's length rule: its
+layout is another version's, so its length means nothing here. It goes straight
+on to the version check and is refused with `REASON_VERSION_MISMATCH`, which is
+what an outdated client needs to hear, rather than `REASON_BAD_LENGTH`.
+
 **Transport ceiling (below step 2).** A WebSocket implementation assembles a
 whole message before it can be inspected, so a server also sets a hard transport
 limit to bound the memory one frame can cost. NULLPOINT's server uses
@@ -421,13 +595,22 @@ Token bucket per connection, per message type. Initial values:
 | Type | Sustained | Burst |
 | ---- | --------- | ----- |
 | `C_HELLO` | 1 per connection | 1 |
-| `C_INPUT` | 90 / s | 120 |
-| `C_PING` | 4 / s | 8 |
+| `C_INPUT` | 90 / s | 720 |
+| `C_PING` | 4 / s | 24 |
 | `C_LEAVE` | 1 per connection | 1 |
 
-`C_INPUT` is limited above `INPUT_HZ` (60) to tolerate jitter and bunching
-without admitting a flood. These numbers are **initial engineering defaults**,
-expected to be tuned in Phase 4 with measurements.
+The sustained rates sit above what the client sends — at most 60 `C_INPUT`
+(§4.2) and 2 `C_PING` (`PING_INTERVAL_MS` 500) a second — so that jitter is
+never mistaken for a flood.
+
+Each burst is **12 s** of that traffic: the 10 s idle timeout and a fifth more.
+The server lets a connection be silent for up to that timeout, so it must also
+accept that much traffic arriving at once — after a stall at either end, or
+bunching in transit — or a client it was willing to wait for is closed as a
+flooder the moment it catches up. Phase 4 found exactly that with the original
+bursts (120 and 8): a browser that was held up for a few seconds was closed with
+`REASON_RATE_LIMITED` once its pings arrived together. A flood is still
+refused once its burst is spent: one sending input at 120 Hz in 24 s.
 
 ### 6.2 Field domains
 
@@ -435,8 +618,10 @@ expected to be tuned in Phase 4 with measurements.
 | ----- | ------ |
 | `protocolVersion` | must equal server's |
 | `idToken` length | 1 – 4096 |
+| `resumeToken` | any 16 bytes. Never rejected: one that resumes nothing joins a new player (§3.1) |
+| `S_WELCOME` `flags` | bits 1–7 zero; checked by the client (`REASON_INVALID_FIELD`) |
 | `commandCount` | 1 – 8 |
-| `buttons` | bits 9–15 must be zero |
+| `buttons` | bits 10–15 must be zero |
 | `sequence` | strictly increasing within a message; a message's newest `sequence` ≥ the newest already received on the connection (overlap with earlier messages is allowed and ignored, §4.2) |
 | `ackSnapshotTick` | ≤ server's current tick |
 | `pitch` | −32767 – 32767 (decodes to ±π/2) |
@@ -464,7 +649,7 @@ application range).
 | 7 | `REASON_RATE_LIMITED` | Token bucket exhausted |
 | 8 | `REASON_AUTH_FAILED` | Firebase ID token missing, invalid or expired |
 | 9 | `REASON_HANDSHAKE_TIMEOUT` | No `C_HELLO` within 5000 ms |
-| 10 | `REASON_TIMEOUT` | No traffic within 10000 ms |
+| 10 | `REASON_TIMEOUT` | No traffic within 10000 ms — the player is suspended (§3.1). In `S_PLAYER_LEAVE`: a suspended player was not resumed within the grace |
 | 11 | `REASON_ROOM_FULL` | Room at capacity — `MAX_PLAYERS_PER_ROOM` (8) players |
 | 12 | `REASON_SERVER_SHUTDOWN` | Server stopping |
 | 13 | `REASON_KICKED` | Removed by the server |
@@ -475,26 +660,35 @@ must **not** reconnect automatically.
 
 ---
 
-## 8. Bandwidth estimate
+## 8. Bandwidth
 
-Rough, for sanity only — not a budget until Phase 4 measures it.
+**Measured** in Phase 4, replacing the earlier estimate: 8 clients in one room
+on MAP01 against the real server (`tests/integration/netclient.test.ts`,
+"measures snapshot bandwidth"), per client, payload bytes before WebSocket
+framing. KiB = 1024 bytes.
 
 Full player entity: `2 + 2 + 12 + 12 + 2 + 2 + 1` = **33 bytes**.
-Snapshot header: **19 bytes**.
+Snapshot header: **19 bytes**. A snapshot carries every player *including the
+recipient* (§5.3), so a room of *N* sends *N* entities, not *N* − 1 — the
+earlier estimate undercounted by one.
 
-For *N* players in a room, per client, at 20 Hz, worst case (all entities full):
+| Case (8 players) | Bytes / snapshot | Down at 20 Hz |
+| ---------------- | ---------------- | ------------- |
+| `FULL` (worst case) | 19 + 8×33 = **283** | **5.53 KiB/s** |
+| Delta, everyone running and turning | **254** (mean) | **4.97 KiB/s** |
+| Delta, nobody moving | **19** (header only) | **0.37 KiB/s** |
 
-| N | Bytes / snapshot | Down (KB/s) |
-| - | ---------------- | ----------- |
-| 4 | 19 + 3×33 = 118 | ~2.4 |
-| 8 | 19 + 7×33 = 250 | ~5.0 |
-| 16 | 19 + 15×33 = 514 | ~10.3 |
+While everyone was moving, no `FULL` snapshot was needed (0 % of snapshots):
+they come only on joins, leaves, a stale acknowledgement and the 5 s refresh.
+Movement changes position, velocity and yaw every tick, so a moving player's
+delta entity is 30 of the 33 bytes; delta encoding pays for itself on players
+who stand still, not on players who run.
 
-Up: `6 + 3×10` = 36 bytes at 60 Hz ≈ **2.1 KB/s** (3 redundant commands).
+Up: `6 + 4×10` = **46 bytes** per `C_INPUT` in steady state (one new command
+and three redundant ones) at 60 a second ≈ **2.7 KiB/s**, plus `C_PING` at
+5 bytes twice a second.
 
-Delta encoding and idle players reduce the down figure substantially in
-practice. A room holds at most **8** players (Q1), so the *N* = 8 row is the
-worst case; the *N* = 16 row is beyond the limit and kept only for scale.
+A room holds at most **8** players (Q1), so the `FULL` row is the ceiling.
 
 The wire format itself caps a FULL snapshot at **247** entities —
 `floor((MAX_FRAME_BYTES − 19) / 33)` — which any future room limit must stay
@@ -523,6 +717,10 @@ Binding, per `CLAUDE.md` §9:
   with no value, a frame over `MAX_FRAME_BYTES`.
 - Every reason code is reachable and produces a clean close in an integration
   test.
+- Resumption (§3.1): a dropped or silent player is suspended, unannounced, and
+  resumed with the same id and the server's state; queued commands are never
+  applied; expiry, `C_LEAVE`, a `1001` close, a violation and a spent token
+  each end or refuse it as §3.1 says.
 
 ---
 
@@ -533,6 +731,9 @@ Binding, per `CLAUDE.md` §9:
 | 1 | 2026-08-10 | Initial specification. Handshake, input, snapshot, ping, join/leave. Combat (`0x87`) and match state (`0x88`) reserved, not defined. |
 | 1 *(clarification)* | 2026-12-19 | §6: documented the server's transport ceiling (65 536 bytes) and the `1009` close above it. **No version bump.** Nothing a conforming client sends or receives changes: no id, layout, field width, size limit or reason code changed, and a frame that large was already a protocol violation. Recorded so the document matches the server's behaviour (`CLAUDE.md` §7). |
 | 1 *(clarification)* | 2026-12-19 | §3, §4.2, §6, §6.2, §7, §8, §9: **room capacity 8** (Q1) with `REASON_ROOM_FULL` after authentication; HTTP-level refusals (`403` origin, `503` capacity/failure); §4.2 brought into line with §6.2 — out-of-order sequences disconnect, and the cross-message rule is stated precisely (overlap allowed, going backwards not); encoder representability rules. **No version bump:** no id, layout, field width or size limit changed, `REASON_ROOM_FULL` already existed, §6.2 already called out-of-order sequences a violation, and no conforming client's traffic is affected. |
+| **2** | 2026-12-19 | **Phase 4.** Wire changes, hence the bump: **`S_WELCOME` gains `mapId`** (`str(n)`, 1–32 bytes, offset 15; size `17 + n`, minimum 18) so a client never plays on a map the server is not running; **`buttons` bit 9 is `Walk`**, reserved bits are now 10–15; **bit 8 `Aim` is acted on by movement** (a meaning change). Clarifications, none of which change a byte: §1.2 position quantisation decided against, with the reason; §3 message order after the welcome and the browser client's timeout, abort and reconnect rules; §4.1 development-token display names; §4.2 send cadence (≤ 1 per frame, new commands + 3 redundant, max 8), holding and catch-up; §5.3 what `ackInputSequence` guarantees, the recipient included in every snapshot, `FULL` when the player set changes or the baseline is gone; §5.5 name sanitisation and text-only rendering (SEC-8); §6.1 rate limits checked against the client, and their bursts raised to cover the idle timeout (`C_INPUT` 120 → 720, `C_PING` 8 → 24; server policy, no byte changes); §3 and §5.1 the client builds its map and draws a frame before connecting, refuses a welcome naming any other map, and does not count time its own page was stalled against the handshake timeout; §8 measured. |
+
+| **3** | 2026-12-19 | **Phase 4, session resumption** (§3.1) — manual playtesting found a player switching browser tabs reset to a spawn: the background tab's timers were throttled, the idle timeout closed it, and its reconnect joined a new player. Wire changes, hence the bump: **`C_HELLO` gains `resumeToken`** (16 bytes after `idToken`; size `21 + n`, minimum 21); **`S_WELCOME` gains `flags`** (bit 0 `RESUMED`, bits 1–7 reserved) **and `resumeToken`** (size `34 + n`, minimum 35); the transport closing (other than `1001`) or `REASON_TIMEOUT` now **suspends** the player for 120 s instead of removing them (a meaning change). Rules: §6 step 6 refuses another version's `C_HELLO` with `REASON_VERSION_MISMATCH` before judging its length, and the client checks a welcome's version before its length, so a v2 peer hears the right reason; §3 the client sends a ping from arriving snapshots when its timers are throttled. |
 
 Every future entry states what changed and why. A protocol change without an
 entry here is an incomplete change.

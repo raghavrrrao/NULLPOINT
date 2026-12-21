@@ -108,11 +108,29 @@ export class InputManager {
 
   requestPointerLock(): void {
     if (this.locked) return;
-    // Chromium returns a promise here and rejects if the gesture is stale;
-    // an unhandled rejection would show up as a console error.
-    const result = this.element.requestPointerLock() as unknown;
-    if (result instanceof Promise) {
-      result.catch((error: unknown) => log.warn("pointer lock request rejected", error));
+    // Raw mouse movement where the browser offers it: no operating-system
+    // acceleration, so the same hand movement always turns the view the same
+    // amount. A browser without it refuses the option; it then gets the plain
+    // request instead.
+    this.lockPointer({ unadjustedMovement: true }).catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === "NotSupportedError") {
+        this.lockPointer(undefined).catch((retry: unknown) => log.warn("pointer lock request rejected", retry));
+        return;
+      }
+      log.warn("pointer lock request rejected", error);
+    });
+  }
+
+  /**
+   * Chromium returns a promise and rejects a stale gesture; others return
+   * nothing. Either way the result is a promise, so no rejection goes unhandled.
+   */
+  private lockPointer(options: PointerLockOptions | undefined): Promise<void> {
+    try {
+      const result = this.element.requestPointerLock(options) as unknown;
+      return result instanceof Promise ? result.then(() => undefined) : Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
   }
 

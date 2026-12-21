@@ -1,10 +1,12 @@
 # PROJECT_STATUS.md — NULLPOINT
 
-**Last updated:** 2026-12-19
-**Current phase:** Phase 3 — Server Core & Transport ✅ **formally complete**
-(Sessions A–D, 2026-08-11 to 2026-12-19)
-**Next phase:** Phase 4 — Networked Movement ⛔ **not started — awaiting explicit
-go-ahead.** No longer blocked: Q1 was answered on 2026-12-19 (8 players).
+**Last updated:** 2026-12-21
+**Current phase:** Phase 4 — Networked Movement ✅ **formally complete**
+(2026-12-21). The developer accepted it after their two-browser playtest, which
+ticked the two feel criteria and confirmed the four playtest fixes.
+**Next phase:** Phase 5 — Combat, authorised by the developer on 2026-12-21.
+**Previous phase:** Phase 3 — Server Core & Transport ✅ formally complete
+(Sessions A–D, 2026-08-11 to 2026-12-19).
 
 > **Phase naming (Q23, decided 2026-12-19).** The roadmap's **Phases 1–10 are
 > the only phase numbers.** A *session* is a subdivision of a phase, never a
@@ -39,7 +41,7 @@ go-ahead.** No longer blocked: Q1 was answered on 2026-12-19 (8 players).
 | — | *Interim:* Camera & Mouse-Look Stabilisation | ✅ Complete |
 | — | *Interim:* Map 01 — Playable Combat Map | ✅ Complete |
 | 3 | Server Core & Transport — Sessions A, B, C, D | ✅ Complete |
-| 4 | Networked Movement — **first playable multiplayer** | ⛔ Not started *(server half partly built ahead — see Phase 4)* |
+| 4 | Networked Movement — **first playable multiplayer** | ✅ Complete — accepted by the developer 2026-12-21 |
 | 5 | Combat | ⛔ Not started |
 | 6 | Match Flow | ⛔ Not started |
 | 7 | Firebase Identity & Persistence | ⛔ Not started |
@@ -1199,8 +1201,8 @@ be a 12–28 band around a real timer. The suite runs in ~3.5 s instead of ~15 s
 | SEC-5 | Low | Node's default HTTP timeouts | **Fixed.** 5 s headers, 10 s request |
 | SEC-6 | Low | An exception in the tick ends the process | **Fixed.** Fail-safe: loop stops, players closed with 4014, upgrades 503, `/health` 503 `failed` |
 | SEC-7 | Info | `S_REJECT.detail` vs. the `DecodeFailure` comment | **Fixed.** The comment was wrong; corrected. Details are server-written, byte-truncated to 256 |
-| SEC-8 | Info | Display names come from client token text | **Open, Phase 4.** The roster UI must render them as text, never HTML |
-| SEC-9 | Info | `vite` 8.2.1 critical (dev server) and transitive `source-map-js` high | **Open — needs approval.** Only fixed by changing Vite's pin to 8.4.4; `npm audit fix` without `--force` changes nothing. Dev tooling only; the Vite server binds localhost unless run with `--host` |
+| SEC-8 | Info | Display names come from client token text | **Fixed in Phase 4.** Sanitised by the server and again by the client; rendered only through canvas `fillText` and `textContent` (see Phase 4) |
+| SEC-9 | Info | `vite` 8.2.1 critical (dev server) and transitive `source-map-js` high | **Fixed in Phase 4** with the developer's approval: Vite pinned to 8.4.4, nothing else upgraded (see Phase 4) |
 
 Scanning: `npm audit`, a secrets sweep of tracked files (clean) and manual
 review. Semgrep, gitleaks, trufflehog and trivy are not installed and were not
@@ -1241,30 +1243,14 @@ client code changed.
 
 ---
 
-## Phase 4 — Networked Movement ⛔ *first playable multiplayer*
+## Phase 4 — Networked Movement ✅ *first playable multiplayer — formally complete 2026-12-21*
 
 **Goal:** Two browsers, one room, both players see each other move smoothly.
 **This is the milestone that proves the project.**
 
-**Blocked on:** nothing — Q1 answered 2026-12-19 (8 players). Awaiting the
-developer's go-ahead.
-
-**Already built, server side, during Phase 3 Sessions B and D** — so Phase 4 starts
-from these rather than from nothing: `S_PLAYER_JOIN` / `S_PLAYER_LEAVE`
-broadcast, **FULL** snapshots at 20 Hz with a per-recipient `ackInputSequence`,
-authoritative movement through the shared `stepCharacterMovement`, and the
-8-player room limit. Delta encoding, baselines, the whole client half and the
-netgraph are not built.
-
-**Carried in from Phase 3**
-
-- The character-controller configuration is identical on both sides but written
-  twice (`server/src/sim/world.ts`, `client/src/physics/PhysicsWorld.ts`).
-  Prediction depends on it staying identical, so it should have one definition.
-  `shared` cannot import Rapier, so that is likely a plain settings object in
-  `shared/src/constants` applied by a small function on each side — to be
-  decided when the phase starts.
-- The roster UI must render display names as text (SEC-8).
+**Started** 2026-12-19 on the developer's go-ahead, with four decisions: Vite
+8.2.1 → 8.4.4 for SEC-9; SEC-8 mandatory in this phase; per-IP connection
+limits deferred to Phase 10; Firebase authentication stays in Phase 7.
 
 **Scope**
 
@@ -1277,16 +1263,357 @@ netgraph are not built.
   against measured behaviour. Position quantisation decided here (bumps
   `PROTOCOL_VERSION` if adopted).
 
-**Exit criteria**
+### Exit criteria
 
-- [ ] Two Playwright browser contexts join one room against a real server; each observes the other's movement within a bounded number of snapshots.
-- [ ] Local movement has no perceptible input latency.
-- [ ] Remote movement is smooth with no visible stutter or rubber-banding under normal local conditions.
-- [ ] Under 150 ms simulated latency and 5% simulated packet loss the game remains playable and self-corrects.
-- [ ] Prediction corrections are rare and small in steady state; the netgraph proves it.
-- [ ] A client that misses a baseline recovers on the next `FULL` snapshot — tested.
-- [ ] Measured bandwidth is recorded in `NETWORK_PROTOCOL.md` §8, replacing the estimate.
-- [ ] Any protocol change made during tuning is documented and the version bumped.
+- [x] **Two Playwright browser contexts join one room against a real server; each observes the other's movement within a bounded number of snapshots.** `multiplayer.spec.ts` "two browsers see each other move": alpha sees bravo move and bravo sees alpha, each a condition waited on in frames, never a fixed duration. Passed 2026-12-19.
+- [x] **Local movement has no perceptible input latency.** **Accepted by the developer's two-browser playtest, 2026-12-21** — perception is not something a test can judge. Evidence: the local player moves on the tick a key is pressed, before the server has acknowledged anything; at 150 ms one-way latency the browser test sees the character move more than 0.5 m while at least 10 of its commands are still unacknowledged, so the motion cannot have come from the server. Passed 2026-12-19.
+- [x] **Remote movement is smooth with no visible stutter or rubber-banding under normal local conditions.** **Accepted by the developer's two-browser playtest, 2026-12-21.** Evidence: remote players are interpolated 100 ms behind (one snapshot interval plus three times the measured arrival jitter, at most 250 ms), never extrapolated more than 100 ms, and never blended across a jump of more than 4 m. The browser tests check that remote players move and come to rest exactly where they stopped (within 5 cm); they do not measure smoothness — that is the playtest.
+- [x] **Under 150 ms simulated latency and 5% simulated packet loss the game remains playable and self-corrects.** `multiplayer.spec.ts`, through a relay that delays and drops messages: a sprinting run of more than 6 m with real losses (more than 10 messages dropped), no delta the client could not apply, no reset, and every correction explained by a departure. 6 corrections against 31 departures in one run, 4 against 24 in the next. Passed 2026-12-19.
+- [x] **Prediction corrections are rare and small in steady state; the netgraph proves it.** Not rare — **absent**: client and server agree to the bit (`ARCHITECTURE.md` §4.5). Eight players sprinting and turning, most of them along walls, make **0** corrections; one player running makes 0, with the worst error asserted below 0.1 mm. A forced misprediction is corrected within the next snapshots and drawn smoothly. The netgraph (F4) shows confirmations, corrections, resets, last and worst error, and the correction still being drawn.
+- [x] **A client that misses a baseline recovers on the next `FULL` snapshot — tested.** `SnapshotReceiver` discards a delta whose baseline it never had and recovers on the next `FULL` (`tests/unit/netClient.test.ts`); the server falls back to `FULL` when acknowledgements stop, at least every 5 s, and when the baseline is gone or the players changed (`tests/unit/sharedNet.test.ts`, `tests/integration/room.test.ts`). Under 5 % loss the browser test sees no delta the client cannot apply at all, because the server only builds deltas against ticks the client acknowledged.
+- [x] **Measured bandwidth is recorded in `NETWORK_PROTOCOL.md` §8, replacing the estimate.** Full room of 8, per client: `FULL` 283 B (5.53 KiB/s), everyone running 254 B (4.97 KiB/s), nobody moving 19 B (0.37 KiB/s); up ≈ 2.7 KiB/s.
+- [x] **Any protocol change made during tuning is documented and the version bumped.** `PROTOCOL_VERSION` 2, then 3 for session resumption after the playtest; both in the changelog, `NETWORK_PROTOCOL.md` §10.
+
+**Accepted 2026-12-21.** Two of the eight criteria were judgements of feel.
+The developer played two browsers against a freshly restarted v3 server and
+formally accepted the phase: movement, smoothness and the four playtest fixes.
+Every exit criterion is now met.
+
+**Tuning pass.** `SIM_HZ` 60, `SNAPSHOT_HZ` 20 and `INPUT_HZ` 60 are kept, as
+is the 100 ms base interpolation delay: measured bandwidth is small, prediction
+is exact, and remote players were never starved of snapshots in the tests. No
+alternative rates were benchmarked, because nothing measured asked for a
+change. Position quantisation was **not adopted** (`NETWORK_PROTOCOL.md` §1.2).
+
+### Before implementation
+
+- **Q1** resolved by the developer's 8-player maximum; already enforced.
+- **The two character controllers compared.** Their settings were identical
+  but written twice. They now come from one definition, `CHARACTER_CONTROLLER`
+  in `shared/src/sim/characterMotor.ts`, applied on each side by the shared
+  `configureCharacterController`. The movement tick around it,
+  `advanceCharacter`, is shared too, so each side's Rapier adapter is a handful
+  of one-line calls.
+- **Questions raised:** Q24 (should players block each other?) and eight
+  explicit assumptions, A-1 to A-8 (`PROJECT.md` §6). None blocks this phase.
+
+### Delivered
+
+- **Client network layer** (`client/src/net/`): connection and handshake,
+  session lifecycle with reconnect policy, command stream with redundancy,
+  snapshot receiver with baselines, predictor and local prediction, clock
+  estimation and remote interpolation, rate meters (`ARCHITECTURE.md` §4.4).
+- **In the game:** `?server=…&name=…` joins a server (loopback only); remote
+  players with name tags; the netgraph (F4); a connection banner for
+  connecting, reconnecting and disconnected, with the reason and the retry
+  countdown.
+- **Server:** delta snapshots against per-recipient baselines; the roster sent
+  in order after the welcome; new players placed clear of each other, landed
+  and held until their first command; starvation holding and catch-up; the
+  movement world never stepped after build.
+- **Shared:** protocol v2; `CHARACTER_CONTROLLER` and `advanceCharacter`;
+  `f32` state rounding inside the tick; command ⇄ intent mapping used by both
+  sides; display-name sanitising; delta encode and apply.
+- **SEC-8.** Names are sanitised by the server — the one place a name is issued
+  — and again by the client, then drawn only through canvas `fillText` (name
+  tags) and `textContent` (netgraph roster, banner). A browser test joins as
+  `<img src=x onerror=__xss=1>` and checks the other player sees exactly that
+  text, no element is created, and nothing runs. Passed 2026-12-19.
+- **SEC-9.** Vite pinned to 8.4.4 in the root `package.json`, the only
+  manifest change. Every package the lockfile changed sits under `vite@8.4.4`
+  (`npm ls`): `rolldown` 1.5.1 and its bindings, `postcss` 8.5.35 with
+  `nanoid` and `source-map-js` 1.3.0 (the transitive advisory), `picomatch`,
+  and one new package, `napi-windows-process-start-time`. `npm audit` reports
+  0 vulnerabilities (2026-12-19, after every change in this phase).
+
+### Found and fixed during the phase
+
+Each started from a failing test.
+
+| Symptom | Cause | Fix | Test |
+| ------- | ----- | --- | ---- |
+| Four 0.13 m corrections in a straight run | The client adopts `f32` snapshots, the server kept doubles; the controller's seam decisions amplified 1e-7 m | Position and velocity rounded to `f32` at the end of every tick, and once at spawn | `simParity.test.ts` |
+| A 4 cm correction right after spawning | A Rapier world that has never stepped has no floor for scene queries | Both worlds step once when the map is built | "a freshly built world has a floor on its very first tick" |
+| An occasional correction after spawning | The server idle-ticked a waiting player; idle ticks are not a fixed point | Land at join, then hold until the first command | `room.test.ts` "lands a new player … and holds them" |
+| Idle snapshots of 148 B instead of 19 | Snap-to-ground made a standing capsule wobble by 0.1 mm | A grounded character asking for no horizontal motion keeps its height | `room.test.ts` "keeps a standing player exactly still" |
+| Idle snapshots of 52 B instead of 19 | 8 players on 4 spawn points started inside each other and were pushed apart | Spawn placement (Assumption A-8) | `room.test.ts` "starts a full room with nobody inside anybody else" |
+| 1–9 corrections per player, errors to 0.4 m, in a full room along walls | Rapier's controller depends on everything in its broad phase: other players' capsules (even far away or disabled) and the capsule's own past | Movement worlds never stepped after build; capsules synced only; players no longer collide (A-1) | `simParity.test.ts` "against a full room" — confirmed to fail with stepping restored |
+| An integration test passing or failing by one snapshot | The harness advanced time before the server had read the frame's input | The harness waits for `commandsAccepted`, a new room diagnostic | `netclient.test.ts`, three clean runs |
+| A browser on a loaded machine was disconnected while loading, then rejoined as a new player | The client connected first and built the game afterwards; building held the main thread past the 10 s idle timeout, so no ping went out | The client builds its map and starts its loop, then connects; the session refuses a welcome naming any other map (`NETWORK_PROTOCOL.md` §3, §5.1) | `netclient.test.ts` "does not join a server running a different map"; `multiplayer.spec.ts` |
+| A client whose welcome had arrived closed the connection with `HandshakeTimeout`, then rejoined as a new player | The page stalled for over 5 s in its first frame (shader compiles on a software renderer); on waking, the overdue timer ran before the queued welcome | The client connects only after its first frame; a handshake timeout that runs more than 500 ms late waits 1 s more (`NETWORK_PROTOCOL.md` §3) | `netClient.test.ts` "does not blame the server for time the page itself was frozen", "still gives up on a silent server after a stall" |
+| Browser tests saw 2–6 corrections where they demanded 0 | Not a parity fault. The test browsers drew at 4–8 fps (measured: median frame 250 ms for two pages at 960 × 540). Below 12 fps a client runs at most 5 ticks a frame, so it sends fewer than 60 commands a second and the server must simulate it idle; and one lost message from such a client loses commands for good (Q25) | The room counts its **departures** from a client's commands (idle runs, input gaps, queue overflows). The browser tests allow at most one correction per departure, which is exactly 0 when nothing departed. Test pages render at 480 × 270 | `room.test.ts`: 3 new tests and one extended; `multiplayer.spec.ts` |
+| A client catching up after a stall was closed as a flooder (`REASON_RATE_LIMITED`, pings) | The bursts — 8 pings, 120 inputs — held 4 s and 2 s of normal traffic, while the idle timeout tolerates 10 s of silence | Bursts raised to 12 s of traffic: 24 pings, 720 inputs; sustained rates unchanged (`NETWORK_PROTOCOL.md` §6.1) | `session.test.ts` "accepts a whole idle window's traffic delivered at once" |
+
+### Manual playtest fixes (2026-12-19)
+
+The developer's first two-client playtest connected both browsers, and each saw
+the other. It also found four problems, fixed here on the developer's
+instruction without starting Phase 5. Each fix began from a test that failed
+against the code before it.
+
+**1. Remote players stood in a T-pose.**
+- *Cause.* The character asset is bound in a T-pose, and the retargeter applied
+  every authored rotation *to* the bind, so every generated clip kept the arms
+  horizontal. The local player hid this, because its arms are posed onto the
+  weapon's grips; remote players carry no weapon (A-4).
+- *Fix.* `character/retarget.ts`: each arm chain carries a reference correction
+  that swings its upper arm from the bind to straight down, shared by the
+  forearm and hand. The upper arms are keyed in every clip. The existing
+  clip/animation architecture is unchanged (`ARCHITECTURE.md` §4.6).
+- *Tests.* `retarget.test.ts`, 12 tests, 10 of which fail against the old
+  retargeter. A new browser test, "a remote player idles with their arms at
+  their sides, and animates as they move", measured the old arms at 96.4° from
+  straight down and now passes.
+
+**2. A player's position reset when they switched browser tabs.**
+- *Reproduced* in a real Chrome, two tabs, with Chrome's intensive timer
+  throttling brought forward to 10 s:
+  1. The hidden tab stopped drawing, so it stopped sending input.
+  2. Its timer-driven ping stopped too.
+  3. The server's 10 s idle timeout removed the player.
+  4. The tab reconnected, still hidden, and was admitted as a **new player at
+     a spawn**, 25 m from where it had stood.
+
+  A frozen tab (`Page.setWebLifecycleState`) does the same.
+- *Fix, in two parts (protocol v3, `NETWORK_PROTOCOL.md` §3, §3.1):*
+  - (a) **Keep-alive independent of timers.** The client also pings from
+    arriving snapshots when none has gone for a second; a browser still
+    delivers a background tab's socket messages. The events queue keeps only
+    the newest local state.
+  - (b) **Session resumption.** A connection that ends without leaving — a
+    lost link, or the idle timeout — *suspends* the player for 120 s instead
+    of removing them. The client offers the token from its last welcome, kept
+    in the tab's `sessionStorage`. It gets back the same player, in the
+    server's state, with a fresh baseline and fresh sequences. Nothing queued
+    on the old connection is applied, and nobody else sees a leave or a join.
+    A page that closes, reloads or navigates away is still removed at once,
+    from the browser's own `1001` close (A-10). The server stays
+    authoritative: nothing the client reports about its position is used.
+- *Tests:*
+  - `resume.test.ts`: 10 tests against the real server — suspend and resume,
+    the idle timeout, queued commands never applied, expiry, the 120 s grace,
+    leaving, `1001`, a violation, a spent token, and a full room.
+  - `netclient.test.ts`: "takes back its own player, where it stood, after
+    the server gives up on a frozen page". It fails with resumption off.
+  - `networkSession.test.ts`: 10 tests — the token across reconnects and
+    reloads, keep-alive with frozen timers (and nothing extra with live ones),
+    coalescing, and storage that fails.
+  - `protocol.test.ts`: the v3 layouts, and the version-first rule.
+  - `multiplayer.spec.ts`: "a page that stops running, as a frozen tab does,
+    comes back as the same player, where it stood". It fails with resumption
+    off.
+- *Verified by hand in a real browser*, a scripted Chrome with two tabs and
+  its own server:
+
+  | Case | Result |
+  | ---- | ------ |
+  | Hidden 100 s, intensive throttling | Stayed player 1 on its one connection, position unchanged; it had been reset at about 10 s before the fix |
+  | Frozen 15 s | Suspended, then resumed as player 1, **0.00 m** from where it stood; the other tab saw it throughout; it then walked 4.8 m |
+  | Reload | Left at once, rejoined as a new player |
+  | Tab closed | Left at once; the other tab saw nobody |
+
+**3. The camera was unstable.**
+- *Causes, measured on MAP01 routes:*
+  - The boom was swept from a point already shifted 0.55 m towards the
+    shoulder, and that shift was never swept itself. A wall at the right
+    shoulder therefore stopped the boom at once: **0.00 m of boom, 1.37 m of
+    lift**.
+  - The anti-corner lift began whenever anything was within 2.4 m behind, so
+    running past cover tilted the view.
+  - The pivot followed vertically as tightly as horizontally, so every stair
+    step jolted the view.
+- *Fix* (`render/ThirdPersonCamera.ts`, `CAMERA_CONFIG`):
+  - The shoulder offset is swept on its own: cut at once and eased back as a
+    share of the offset wanted.
+  - `comfortableDistance` is lowered from 2.4 m to 1.5 m.
+  - The pivot follows vertically at 9 /s, at most 0.45 m behind; horizontal
+    follow is unchanged.
+
+  The design — boom, shoulder framing, aim blend, lift in real corners — is
+  kept (A-12).
+- *After:* with a wall on the right, the boom keeps its length and lift is 0;
+  a strafe along the entry band never drops below 2.6 m, with lift 0.
+- *Tests:*
+  - `thirdPersonCamera.test.ts`: 9 tests against an analytic wall world —
+    shoulder walls, pull-in and ease-out, lifting only when cornered, stair
+    smoothing under 6 cm a frame, the fall cap, and the horizontal trail.
+    6 fail against the old camera.
+  - `map01.spec.ts`: two browser tests along real walls.
+
+**4. The mouse was too sensitive, with no way to change it.**
+- *Fix:*
+  - Default 0.0022 → **0.0012 rad/px**.
+  - Separate horizontal and vertical multipliers, 0.10–3.00×, on two sliders
+    on the pause overlay. They apply at once and persist in `localStorage`
+    (`settings/lookSettings.ts`).
+  - Pointer lock asks for unadjusted (raw) movement where offered (A-11).
+
+  No settings system was built; Phase 9's menu will absorb the sliders.
+- *Tests:*
+  - `lookSettings.test.ts`: 8 tests — parsing, clamping, per-axis fallback,
+    storage that throws.
+  - `look-settings.spec.ts`: 5 browser tests — the default, each axis applies
+    at once, persists across a reload, a bad stored value is ignored, and
+    using a slider does not start the game.
+  - Existing browser tests that drag the mouse by a pixel count now derive it
+    from the angle they meant (`pixelsFor`), so **no assertion changed**.
+
+### Manual playtest: `BadLength` on joining (2026-12-20)
+
+The browser showed *Disconnected — BadLength: type 0x1 declares 12 bytes,
+frame is 28* after the server was believed to have been restarted.
+
+- *Message:* type `0x01` is `C_HELLO`. The browser was showing the server's
+  `S_REJECT` (reason 4) verbatim.
+- *Cause:* **the server on port 8080 was still the process started at 19:18 on
+  2026-12-19, before v3 was written.**
+  - Its `/health` reported `protocolVersion: 2`, with 27 h of uptime.
+  - Node loads the code once at startup; Vite reloads only the client. So the
+    browser ran v3 against a v2 server.
+  - The v3 hello for a 7-byte name is 1 + 2 + 2 + 7 + 16 = **28** bytes. v2's
+    rule expects 5 + 7 = **12**, and it judged the length before the version.
+- *Reproduced:* the current client's hello sent to that process over a real
+  WebSocket got exactly this reply, then close 4004.
+- *Code:* no change. v3 already checks the version before the length, in both
+  the preflight and the decoder, so from v3 on a client on another version
+  hears *protocol N, server speaks 3* (close 4002). The fix is restarting the
+  server. `README.md` now says when, and how to check which version it runs.
+- *Regression tests:*
+  - `netloop.test.ts`: the real server answers a hello laid out by another
+    version, older and shorter (v2) or newer and longer, with
+    `VersionMismatch` and never admits it.
+  - `protocol.test.ts`: the newer, longer case at the preflight.
+
+  Both fail with the length check moved back ahead of the version. The newer
+  case then gets *BadLength: type 0x1 declares 28 bytes, frame is 44*, close
+  4004.
+
+### Measured
+
+- **Bandwidth** — see the exit criteria and `NETWORK_PROTOCOL.md` §8.
+- **Prediction** — 0 corrections in every steady-state scenario tested: one
+  player, a full room running along walls, and a client with a different
+  capsule history from the server's.
+- **Tests (2026-12-19, on the final code):** typecheck clean; unit 282/282;
+  integration 107/107; Playwright 140/140 — the full run passed 136, and its
+  one failure was the room-full test expecting the banner before the page had
+  built its game, which the new join order makes impossible (it now waits for
+  the game to run). The multiplayer spec then passed 8/8, as it had in the run
+  before. The production build passes, and `npm audit` reports 0
+  vulnerabilities. In the two multiplayer runs, corrections against
+  departures were 0/100, 2/21, 6/31 and 0/0, then 2/51, 0/0, 4/24 and 0/0,
+  every one within its bound and the strict 0/0 cases exact.
+- **Tests after the playtest fixes (2026-12-19):** typecheck clean, unit
+  329/329, integration 118/118. The production build passes, and `npm audit`
+  reports 0 vulnerabilities.
+  - *The full Playwright run* (149 tests, 39 min, on a machine heavily loaded
+    by other work): **141 passed, 4 failed, 4 did not run.**
+    - Two failures were 45 s timeouts on tests that wait a fixed number of
+      frames (420, and 310), at 2–8 fps: the extended movement test, and the
+      MAP01 east stairs.
+    - One was the room-full test's 2.5 s observation window, which started
+      late. Its trace shows the client correct throughout: refused, exactly
+      5.0 s, refused, then joined on the next attempt after a slot opened.
+    - One was a camera-look page that navigated mid-test. Its cause was not
+      identified, because the trace was cleared by the next run.
+    - The four that did not run follow the room-full test in the serial
+      multiplayer spec.
+  - *Re-run:* all eight passed — the three alone, and the multiplayer spec
+    10/10. No assertion was changed.
+
+### Tests added
+
+| Suite | Count | What |
+| ----- | ----- | ---- |
+| `tests/unit/netClient.test.ts` | 39 | Reconnect policy, clock, snapshot receiver, command stream, predictor, interpolator, rate meter, connection, `?server=` parsing, netgraph text |
+| `tests/unit/sharedNet.test.ts` | 24 | Name sanitising, command mapping, quaternions, `f32` rounding, delta snapshots, baseline rules |
+| `tests/unit/spawnPlacement.test.ts` | 6 | The spawn-placement rule (A-8) |
+| `tests/integration/simParity.test.ts` | 9 | Client and server agree to the bit: both maps, replay, catch-up, a full room along walls, the first tick |
+| `tests/integration/room.test.ts` | 13 | Joining, holding, catch-up, standing still, snapshot baselines, departures from a client's commands |
+| `tests/integration/netclient.test.ts` | 9 | The client's network modules against the real server: spawning, correction, two clients, hostile names, leaving, the 8-player limit, bandwidth, reconnecting, refusing another map |
+| `tests/e2e/multiplayer.spec.ts` | 8 | Real browsers: seeing each other move, prediction ahead of the ack, 150 ms + 5 % loss, a corrected misprediction, the 8-player limit, leaving, reconnecting, a hostile name |
+| *Playtest fixes:* `tests/unit/retarget.test.ts` | 12 | Arms hang at the sides on a T-pose bind; arms-down rigs untouched |
+| `tests/unit/thirdPersonCamera.test.ts` | 9 | Shoulder sweep, lift only when cornered, vertical smoothing and its cap |
+| `tests/unit/lookSettings.test.ts` | 8 | Look settings: parsing, clamping, storage |
+| `tests/unit/networkSession.test.ts` | 10 | Resume token, keep-alive with throttled timers, coalescing, token storage |
+| `tests/unit/protocol.test.ts` | +13 | v3 `C_HELLO` / `S_WELCOME`, version before length |
+| `tests/integration/resume.test.ts` | 10 | Suspension and resumption against the real server |
+| `tests/integration/netclient.test.ts` | +1 | A frozen page takes back its own player |
+| `tests/e2e/multiplayer.spec.ts` | +2 | A remote player's idle arms; a page that stops running comes back as the same player |
+| `tests/e2e/look-settings.spec.ts` | 5 | The sensitivity sliders |
+| `tests/e2e/map01.spec.ts` | +2 | The camera along real walls |
+| *`BadLength` on joining:* `tests/integration/netloop.test.ts` | +1 | The real server tells a client on another version so, whether that version's hello is shorter or longer |
+| `tests/unit/protocol.test.ts` | +1 | A newer, longer hello is a version mismatch, not a bad length |
+
+### Known limitations
+
+- **Players pass through each other** (A-1). Whether they should block is Q24.
+- **No combat over the network.** No bots or targets in networked play, the
+  local weapon is cosmetic and remote players carry none (A-3, A-4) — Phase 5.
+- **Joining is a URL** with a loopback-only `?server=` (A-2); match discovery
+  is Q14.
+- **Phase 5's hit detection** cannot use the movement world's broad phase,
+  which holds no players (`ARCHITECTURE.md` §6).
+- **Loss is modelled per message** in tests (A-7). Over real TCP, loss arrives
+  as head-of-line delay, which the tests model as latency.
+- **Five files are past the ~400-line smell in `CLAUDE.md` §5** (after the
+  playtest fixes). Not split here, to keep this change to the phase:
+
+  | File | Lines | Before this phase | Natural split |
+  | ---- | ----- | ----------------- | ------------- |
+  | `client/src/core/Game.ts` | 579 | 501 | The development-hook surface |
+  | `client/src/net/NetworkSession.ts` | 544 | new | The diagnostics assembly, the heartbeat |
+  | `server/src/net/gameServer.ts` | 566 | 488 | Admission and resumption |
+  | `server/src/rooms/Room.ts` | 462 | 269 | Input queueing |
+  | `client/src/render/ThirdPersonCamera.ts` | 403 | 338 | The collision sweeps |
+- **Input redundancy is 3 commands, not 3 messages** (Q25). Below 60 fps one
+  lost message can lose commands for good, each costing a correction.
+- **The browser tests run on a software renderer.** Two test pages draw at
+  about 4–8 fps on the development machine under load, so they exercise the
+  departure path far more than a real client does. Strict zero-correction runs
+  are the integration tests (8 players, 0 corrections) and any browser run
+  with no departures, such as the reconnect test's (0 and 0).
+- **MAP01 floor seams** still catch the capsule for a tick now and then (a
+  momentary drop in measured speed) — a pre-existing hitch, unchanged here and
+  now identical on client and server.
+
+**Playtest fixes — limitations**
+
+- **Resumption lasts 120 s** (A-9). A tab frozen, discarded or offline for
+  longer comes back as a new player at a spawn. A tab that is merely hidden is
+  not affected: it stays connected however long it is hidden, because its
+  pings ride on the snapshots.
+- **A suspended player stands in the world, visible.** With combat (Phase 5) a
+  suspended player becomes a target who cannot respond. The match rules
+  (Phase 6) may want a shorter grace, or to hide them.
+- **A reload is a new player** (A-10), and so is a duplicated tab. In
+  development, a page thawed after a long freeze is also reloaded by Vite's
+  live reload. That reload resumes when the server has already given up on the
+  page, the usual case; if the game's connection were still open, the reload's
+  `1001` would make it a new player. Production has no live reload.
+- **The browser tests cannot freeze a page.** A Playwright page is always
+  visible, and Chrome freezes only hidden pages: the freeze is accepted and the
+  page's timers run on (measured). The test halts the page in the debugger
+  instead, which is what the server sees of a frozen page. Real freezing and
+  intensive throttling were verified by hand with a scripted Chrome (above).
+- **The token is a bearer credential for up to 120 s**, crossing the loopback
+  link in the clear until TLS (Phase 10). Phase 7 must bind a resume to the
+  verified uid (A-9).
+- **The client has no receive timeout of its own.** A connection that dies
+  silently, with no close from either side, is noticed by the client only when
+  the browser reports it closed; the server notices after its 10 s idle timeout
+  and suspends the player.
+- **Camera feel is the developer's to judge** (A-12). Stair smoothing is
+  measured in unit tests; the software-rendered browser tests run too slowly to
+  show it. In a pocket too tight for any distance, the camera still lifts, by
+  design.
+- **Look settings are per browser**, not per account, and live only on the pause
+  overlay. There is no invert-Y. Unadjusted movement is a Chromium feature;
+  elsewhere the operating system's acceleration still applies.
+- **Phase 5 note.** The client-side combatant can still teleport the local
+  player to a spawn when it "respawns". In networked play nothing but the damage
+  development hook can kill it, and the server corrects the position. Death
+  and respawn become the server's in Phase 5, as `CLAUDE.md` §6 requires.
 
 ---
 
@@ -1456,7 +1783,7 @@ Questions are defined in `PROJECT.md` §6. Nothing below may be assumed.
 | 1 | ✅ complete — Q9, Q12 and Q19 were answered by the Phase 1 brief |
 | 2 | ✅ complete |
 | 3 | ✅ complete — Q13 answered (local only) on 2026-12-19 |
-| 4 | ✅ unblocked — Q1 answered (8 players) on 2026-12-19; not started |
+| 4 | ✅ complete — Q1 answered (8 players) on 2026-12-19; accepted 2026-12-21. Q24 (should players block each other?) raised, blocks nothing |
 | 5 | Q4, Q5, Q6, Q7 |
 | 6 | Q2, Q3, Q8, Q14 |
 | 7 | Q15, Q16, Q17 |
@@ -1513,3 +1840,12 @@ Architectural decisions that shaped the plan. Detailed records go in `docs/adr/`
 | 2026-12-19 | No per-IP connection cap | Local test clients all share 127.0.0.1; on a loopback-only server the global cap bounds the same resource. Revisit with remote hosting in Phase 10. |
 | 2026-12-19 | A tick exception fails safe rather than ending the process | The world may be half-stepped, so it is not stepped again; the failure stays visible through `/health`. |
 | 2026-12-19 | Out-of-order input disconnects; overlapping redundant input does not | Makes §4.2 agree with §6.2 while keeping the redundancy §4.2 is designed around. |
+| 2026-12-19 | Vite 8.2.1 → 8.4.4 (SEC-9); no other dependency changed | Developer-approved. The only fix for the advisories; Vite is dev tooling. |
+| 2026-12-19 | Per-IP connection limits deferred to Phase 10 | Developer's decision: the server listens on loopback by default. |
+| 2026-12-19 | One controller configuration (`CHARACTER_CONTROLLER`), applied by a shared function on both sides | Prediction is only as good as the two controllers' agreement; written twice, they could drift. |
+| 2026-12-19 | Movement worlds are indexed once at build and never stepped again; capsules are only synced | Rapier's character controller depends on everything in its broad phase, and only the static map can be identical on client and server. Buys bit-exact prediction; costs player-vs-player collision (Assumption A-1, Q24). |
+| 2026-12-19 | Position and velocity rounded to `f32` inside every simulation tick | The wire carries `f32`; rounding inside the tick too makes an adopted snapshot exactly the server's state, where a 1e-7 m difference had grown into whole-tick corrections. |
+| 2026-12-19 | New players are landed at join and held until their first command; starved players are held, not idled, for 15 ticks | The server's state at an acknowledged command must be the one the client predicted; idle ticks are not a fixed point. |
+| 2026-12-19 | Protocol v2: `S_WELCOME.mapId`, `Walk` button bit, `Aim` acted on by movement | The client must build the server's map; walk and aim already existed in single-player movement and needed to reach the server. |
+| 2026-12-19 | Position quantisation not adopted | Measured: ≈ 5 KiB/s per client in a full room. Nothing to save it for, and `f32` keeps snapshots exact. |
+| 2026-12-19 | Player names sanitised on both sides and rendered only as text (SEC-8) | A name is text another player typed; the client must not depend on the server's goodwill. |

@@ -162,7 +162,7 @@ that appears in two files is a bug.
 | `SNAPSHOT_HZ` | 20 | Server → client state rate |
 | `INPUT_HZ` | 60 | Client → server input rate |
 | `MAX_PLAYERS_PER_ROOM` | 8 | Q1, decided 2026-12-19. Must stay ≤ `MAX_FULL_SNAPSHOT_ENTITIES` (247), the most a FULL snapshot can carry |
-| `PROTOCOL_VERSION` | 1 | See `NETWORK_PROTOCOL.md` |
+| `PROTOCOL_VERSION` | 2 | See `NETWORK_PROTOCOL.md` |
 
 Phase 1 added two more tables of the same kind: `PLAYER_CONFIG` (speeds,
 acceleration, gravity, jump, capsule dimensions, slope and step limits) and
@@ -170,8 +170,18 @@ acceleration, gravity, jump, capsule dimensions, slope and step limits) and
 smoothing, collision radius). Both live in `shared/src/constants`, and no
 gameplay file is permitted to hardcode a value that belongs in them.
 
-**These rates are initial engineering defaults, not design requirements.**
-They are expected to be tuned in Phase 4 against measured behaviour.
+Phase 4 added a third, `shared/src/constants/net.ts`: input redundancy (3),
+the prediction history (256 commands), the reconcile tolerances (1 cm,
+0.05 m/s), correction smoothing, the interpolation delay (100 ms, grown by
+measured jitter to at most 250 ms), extrapolation (at most 100 ms), the input
+starvation window (15 ticks), ping interval, handshake timeout and reconnect
+backoff. Client and server read the same table.
+
+**The rates are engineering defaults, not design requirements.** Phase 4
+checked them against measurement and kept them: a full room costs ≈ 5 KiB/s
+per client (`NETWORK_PROTOCOL.md` §8) and steady-state prediction makes no
+corrections at all (§4.5). No alternative rates were benchmarked, because
+nothing measured asked for a change.
 
 ---
 
@@ -185,7 +195,7 @@ The client runs **three decoupled clocks**:
 | ----- | ---- | -------------- |
 | Render | `requestAnimationFrame` (display rate) | Draw, interpolate, camera |
 | Simulation | fixed `SIM_DT`, accumulator-driven | Predict local player |
-| Network send | `INPUT_HZ` | Flush input commands |
+| Network send | once per frame, when there are new commands (≤ `INPUT_HZ`) | Flush new commands plus up to 3 redundant ones |
 
 ```
 frame(now):
@@ -212,6 +222,20 @@ between the previous and current simulation states by `alpha`.
 - Camera rig: a third-person boom arm anchored to the player's head position,
   with a spring-arm collision query so the camera pulls in rather than clipping
   through geometry. Pitch is clamped; yaw drives the character's aim direction.
+- **Follow and collision, as tuned after the Phase 4 playtest.**
+  - *Pivot follow.* The pivot follows the character across the ground at
+    `followDamp` (20 /s), and up and down at the looser `verticalFollowDamp`
+    (9 /s). It never trails more than `maxVerticalLag` (0.45 m), so a stair,
+    a step or a landing no longer jolts the view, while a fall stays in frame.
+  - *Shoulder sweep.* Before the boom is swept, the shoulder offset is swept
+    on its own, from the pivot towards the shoulder. A wall at the shoulder
+    therefore shortens the offset, not the boom: the camera keeps its distance
+    instead of being dragged into the back of the head and lifted. The offset
+    is cut at once and eases back out (`reboundDamp`) as a share of the offset
+    wanted, so it is never cut short of where it was heading.
+  - *Lift threshold.* The anti-corner lift starts only when the boom is
+    stopped short of `comfortableDistance`, lowered from 2.4 m to 1.5 m.
+    Running past cover no longer tilts the view.
 - **Horizontal look is unbounded.** The camera's yaw accumulates without limit
   and is never wrapped, clamped or reset — turning right past a full circle
   continues to 2π, 4π and beyond. Rendering uses that raw value; only gameplay
@@ -237,7 +261,17 @@ between the previous and current simulation states by `alpha`.
   `movementY` accumulated per event and consumed once per frame. Nothing reads
   the cursor's screen position: a locked cursor does not move, so a
   position-based camera would stop turning almost immediately. Raw deltas, no
-  smoothing by default.
+  smoothing by default. Pointer lock asks for **unadjusted movement** where
+  the browser offers it, so no operating-system acceleration sits on top. A
+  browser that refuses it gets ordinary pointer lock.
+- **Look sensitivity.** `CAMERA_CONFIG.sensitivity` (0.0012 rad/px) is the
+  default, scaled per axis by the player's horizontal and vertical setting
+  (0.10–3.00×, steps of 0.05). The settings are kept in `localStorage`
+  (`nullpoint.look.v1`) by `settings/lookSettings.ts`, which reads a missing,
+  corrupt or out-of-range value as the default for that axis and never lets
+  storage that throws stop the game. They are set from two sliders on the
+  pause overlay (`ui/LookSettingsPanel.ts`) and apply at once. This is the
+  smallest form a setting can take; Phase 9's settings menu will absorb it.
 - Losing pointer lock clears held keys and any pending mouse delta, so a delta
   accumulated while the page was not in control cannot be applied as one jump
   when it returns.
@@ -262,16 +296,125 @@ Remote players are **not** predicted. They are rendered in the past, at
 `now - interpolationDelay`, interpolated between the two bracketing snapshots.
 This is a deliberate trade: remote motion is smooth and slightly stale.
 
+**As implemented (Phase 4).** One module per job, none of them touching
+Three.js except the last two:
+
+| Module | Job |
+| ------ | ---- |
+| `Connection` | One socket: `C_HELLO`, the welcome checks and handshake timeout, decoding, and every close turned into a reason (`NETWORK_PROTOCOL.md` §3) |
+| `NetworkSession` | Owns the connection over time: retries through `ReconnectPolicy`, pings (kept alive from arriving snapshots when timers are throttled), the resume token, measurements, and queues game-facing events until the game's loop calls `pump()` — so nothing reaches the game mid-tick |
+| `CommandStream` | One command per tick; one `C_INPUT` per frame with the new commands and up to 3 redundant ones |
+| `SnapshotReceiver` | Applies FULL and delta snapshots against kept baselines; discards stale ones and deltas without their baseline |
+| `Predictor` / `LocalPrediction` | History, reconciliation and replay for the local player |
+| `NetClock` / `EntityInterpolator` | Remote players' playback time and pose |
+| `NetworkPlay`, `RemotePlayer` | The game's side: drives the above from the fixed tick and draws remote players |
+
+- **Joining.** The client builds its map (`?map=`, else the default), starts
+  its loop and draws a frame before it connects: building and the first
+  frame's shader compiles hold the main thread for seconds on a slow machine,
+  and a connected client that falls silent is disconnected. The session then
+  joins only a server running that map; any other `mapId` is refused at the
+  welcome (`NETWORK_PROTOCOL.md` §3, §5.1). The handshake timeout does not
+  count time the page itself was stalled.
+- **A tab in the background.** A browser stops a hidden tab's frames at once,
+  and throttles its timers. In Chrome, a tab hidden for five minutes gets one
+  wake-up a minute, and one hidden longer can be frozen outright. The session
+  handles each stage:
+  - *No frames.* With no frames the tab sends no input, so the server simply
+    holds the player where they stood.
+  - *Throttled timers.* Pings no longer depend on timers alone: the socket's
+    messages are still delivered, so a ping goes out from an arriving
+    snapshot whenever none has gone for a second. The events queue keeps only
+    the newest local state, so an hour in the background queues one, not
+    72 000.
+  - *Frozen, or dropped.* If the tab is frozen, or its connection drops, the
+    server **suspends** the player for two minutes instead of removing them
+    (`NETWORK_PROTOCOL.md` §3.1). The session offers the resume token from its
+    last welcome, kept in the tab's `sessionStorage` so a reload of the same
+    tab has it too (`net/resumeTokenStore.ts`). A resumed welcome brings back
+    the same player, and the client spawns from the server's state as on any
+    join, so it never teleports to a spawn and never replays a stale command.
+    The client forgets the token after it says goodbye. A page that closes,
+    reloads or navigates away is removed by the server at once, from the
+    browser's own `1001` close.
+- **Spawning.** The client does not predict until the first snapshot that
+  carries its own entity; it adopts that state exactly. The server holds a new
+  player still until their first command (§5.3), so that state is precisely
+  where the first command starts.
+- **Reconciling.** At each new `ack` the predicted state after that command is
+  compared with the server's: position within 1 cm, velocity within 0.05 m/s,
+  grounded and crouching equal. A mismatch rewinds to the server's state —
+  keeping the timers only the client tracks, such as coyote time — and replays
+  every later command, syncing colliders between ticks. An `ack` the history no
+  longer holds (more than 256 commands behind) adopts the server's state
+  outright.
+- **Smoothing.** The simulation snaps; the drawn character does not. A
+  correction becomes a visual offset that decays at 20 /s (~0.1 s), and one
+  over 2 m is drawn as a snap.
+- **Remote playback.** `NetClock` estimates the server's clock from snapshot
+  arrivals — the earliest-arriving of the last 32, so queueing delay cannot
+  inflate it — and RTT and jitter from pongs. Remote players are drawn at that
+  estimate minus a delay of one snapshot interval plus three times the measured
+  arrival jitter, clamped to 100–250 ms. Playback time slews by at most ±10 %
+  to follow the estimate, snaps if it is over 250 ms off, and never runs
+  backwards. Past the newest snapshot a pose is extrapolated for at most
+  100 ms — horizontally only while grounded — then held; a jump of more than
+  4 m between snapshots (a respawn) is never blended across.
+- **Diagnostics.** F4 opens the netgraph: RTT and jitter, snapshot rate,
+  bandwidth both ways, interpolation delay and snapshot arrival jitter, how
+  remote players are being played back (interpolated, extrapolated, held),
+  confirmations, corrections and resets with the last and worst error and the
+  correction still being drawn, snapshot counts (delta, full, lost baseline),
+  commands dropped, reconnects, and the roster. A banner says when the client
+  is connecting, reconnecting or disconnected, and why.
+
 ### 4.5 Physics on the client
 
 Rapier runs on the client **only** for local prediction and camera collision.
 It never determines a hit, a damage value, or another player's position.
 
-**Assumption (to be validated in Phase 4):** the client and server run the same
-Rapier WASM build and the same fixed timestep, so predicted and authoritative
-movement agree closely enough that corrections are rare and small. NULLPOINT
-does **not** rely on bit-exact cross-platform determinism — reconciliation is
-the safety net, and correctness never depends on the client matching exactly.
+**Validated in Phase 4 — and stronger than the assumption it replaces.** Given
+the same commands, client prediction and server authority agree **to the bit**,
+and `tests/integration/simParity.test.ts` asserts exactly that, tick by tick,
+including along walls with a full room on the server. Four things make it so;
+each was found by a correction that should not have happened:
+
+1. **One movement tick.** Both sides run `shared/sim`'s `advanceCharacter` on a
+   Rapier capsule configured from the shared `CHARACTER_CONTROLLER`, through a
+   two-method adapter each (`CharacterMotor`, `ServerCharacterPhysics`).
+2. **Wire precision inside the simulation.** Position and velocity are rounded
+   to `f32` at the end of every tick (`quantiseCharacterState`). Snapshots are
+   `f32`, so a client adopting one holds exactly the server's state; without
+   the rounding, a 1e-7 m difference flipped the controller's discrete seam and
+   step decisions and grew into a full tick of motion (0.13 m measured).
+3. **The map indexed once, before the first tick.** Scene queries see only what
+   a Rapier step has indexed, so both worlds step once when the map is built —
+   otherwise the first tick has no floor.
+4. **Never stepped again.** The character controller resolves contacts in the
+   order Rapier's broad phase yields them, so *anything else* in that structure
+   changes the result by rounding — other players' capsules however far away,
+   even disabled ones, and the moving capsule's own past positions. The client
+   can mirror the static map and nothing else. So neither world is stepped
+   after the map is built: capsules are moved and **synced**
+   (`propagateModifiedBodyPositionsToColliders`), never indexed, and the broad
+   phase holds the static map alone, identically on both sides. One
+   consequence: **players do not collide with each other** (`PROJECT.md` §6,
+   Assumption A-1). The offline sandbox still steps, because its bots and
+   moving targets need to be seen.
+
+Reconciliation is still the safety net. It catches what exactness cannot
+promise: a player simulated without input after the starvation window (§5.3),
+a lost command the redundancy did not cover, and any future change that breaks
+one of the four rules above.
+
+The room counts the first two, with queue overflows, as **departures** from a
+client's commands (`RoomDiagnostics.idleRuns`, `inputGaps`, `queueOverflows`):
+the only times a correction is right. The browser tests hold corrections to at
+most one per departure, which is exactly zero when nothing departed. Both happen
+to a client that draws below 12 fps, because it can run at most
+`MAX_STEPS_PER_FRAME` (5) ticks a frame and so sends fewer than 60 commands a
+second; and because redundancy repeats the last 3 *commands*, one lost message
+from such a client, carrying up to 5 new ones, loses some for good.
 
 ---
 
@@ -346,6 +489,22 @@ along local −Y from identity rotations, while the Quaternius skeleton's run al
 different pose on each. Retargeting also removes the sign-convention trap that
 has bitten this project twice, because every authored angle is now about one set
 of axes in one space.
+
+**The arms are authored hanging at the sides, whatever the bind pose** (fixed
+after the Phase 4 playtest). The character asset is bound in a T-pose, and
+because `q` is applied *to* the bind, every generated clip held its arms out
+horizontally. The local player hid this: its arms are posed onto the weapon's
+grips. Remote players, who carry no weapon (`PROJECT.md` A-4), showed it. Each
+arm chain now carries a reference correction `r` — the character-space swing
+from where the bind points the upper arm to straight down — shared by its
+forearm and hand:
+
+```
+local = (rParent · parentBind)⁻¹ · q · r · parentBind · localBind
+```
+
+The upper arms are keyed in every clip, so no clip can fall back to the bind
+pose. A rig bound with its arms already down gets no correction.
 
 An asset's own clips always take precedence over the generated ones, per state,
 so dropping in a real animation library later replaces them piecemeal with no
@@ -434,7 +593,7 @@ decided in Phase 10.
 every SIM_DT (fixed, accumulator over a monotonic clock):
     1. drain and validate inbound input queues
     2. apply one input command per player per tick
-    3. step the Rapier world by SIM_DT
+    3. sync moved capsules into the Rapier world (never a step — §4.5)
     4. resolve gameplay events (hits, deaths, scoring)
     5. record the world state into the history ring buffer
     6. every (SIM_HZ / SNAPSHOT_HZ) ticks → build and send snapshots
@@ -465,10 +624,37 @@ it clamps the number of catch-up steps rather than spiralling.
 - **Measured:** 60.015 Hz averaged over 60 s on real timers, every 1 s window
   within 59.1–60.9 Hz, nothing dropped (`npm run test:soak`).
 
+**Input, as implemented (Phase 4).** Step 2 is precise about what "one per
+tick" means, because the server's state at an acknowledged command must be
+exactly what the client predicted for it:
+
+- A player with a queued command gets exactly one, plus at most **one extra**
+  while recovering ticks they were held for.
+- A player whose input has stopped arriving is **held** — not simulated — for
+  up to `INPUT_STARVATION_TICKS` (15, 250 ms). An invented idle tick would be a
+  tick the client never simulated.
+- Past that window the player is simulated without input, so going quiet
+  cannot freeze anyone in mid-air. Their client then corrects.
+
 ### 5.3 Rooms (`rooms/`)
 
 - A **room** owns one Rapier world, one player set, one match state, one tick
   loop budget.
+- **Joining.** A new player is placed by `placeSpawn` — the next free spawn
+  point in round-robin order, else a clear spot on a ring around one, never
+  inside a wall or another player (`PROJECT.md` §6, Assumption A-8) — landed
+  on the floor at once, and then held, unsimulated, until their first command.
+  Idle ticks are not a fixed point (snap-to-ground moves a standing capsule by
+  fractions of a millimetre), so landing must finish before anyone, the
+  player's own client included, is told where they are.
+- **Suspending and resuming.** A player whose connection ended without
+  leaving (`NETWORK_PROTOCOL.md` §3.1) stays in the room, suspended: their
+  queue is cleared and they are simulated with no input, exactly as a starved
+  player is. The tokens and the 120 s grace are kept by
+  `server/src/net/resumption.ts`. `Room.resumePlayer` gives the player a new
+  connection's starting point — a fresh baseline (so the next snapshot is
+  `FULL`), sequences from the start, held until the first command — and never
+  touches their simulated state.
 - Rooms are isolated: no shared mutable state between them.
 - Room capacity is **8** (`MAX_PLAYERS_PER_ROOM`, Q1). The session refuses the
   ninth authenticated handshake with `REASON_ROOM_FULL`, and `Room.addPlayer`
@@ -552,6 +738,12 @@ wins. Weapon behaviour that this depends on is **OPEN (Q4, Q5)**.
 - Sent at `SNAPSHOT_HZ`.
 - Delta-encoded against the last snapshot the client acknowledged, with periodic
   full baselines so a client can always recover.
+- **As implemented (Phase 4):** the room records every snapshot's player states
+  (`SnapshotHistory`, 32 ticks) and each recipient's acknowledgement
+  (`RecipientBaseline`), and chooses per recipient: a delta against its newest
+  acknowledged tick, or FULL under the rules of `NETWORK_PROTOCOL.md` §5.3. The
+  state a delta is computed from is the same `f32` state the wire carries, so
+  "unchanged" means bit-identical, and a player standing still costs nothing.
 - Interest management (only sending what a player can perceive) is **not** in
   scope at current player counts. It is a note, not a plan.
 
@@ -562,11 +754,12 @@ wins. Weapon behaviour that this depends on is **OPEN (Q4, Q5)**.
 | Concern | Decision |
 | ------- | -------- |
 | Build | `@dimforge/rapier3d-compat` (WASM) on both runtimes, same version, pinned exactly. |
-| Timestep | Fixed `SIM_DT`. Rapier's internal timestep is set explicitly and never driven by frame time. |
+| Timestep | Fixed `SIM_DT`, integrated by `shared/sim`. Rapier is not stepped during play (below), so its own timestep never enters movement. |
+| Broad phase | **The static map only.** Indexed by one step when the map is built; never stepped again in networked play, on either side. Capsules are synced, not indexed — see §4.5 for why. |
 | Character | Kinematic character controller, not a dynamic rigid body. Shooter movement needs authored feel, not emergent physics. |
 | Collision shape | Capsule for players. |
 | World geometry | Static colliders built from level collision meshes, authored separately from render meshes. |
-| Hitboxes | Separate, coarser collider set used only for shot resolution and only on the server. |
+| Hitboxes | Separate, coarser collider set used only for shot resolution and only on the server. It cannot be the movement world's broad phase, which holds no players (Phase 5). |
 | Units | Metres, kilograms, seconds, radians. Y-up, right-handed — identical to Three.js. |
 
 Render meshes and collision meshes are separate assets. The renderer never
@@ -776,7 +969,16 @@ Four layers, each with a distinct job.
   integration tests drive a `ManualClock` and wait on events.
 - **A bug fix begins with a failing test** that reproduces it.
 - Determinism check: the same input sequence through `shared/sim` produces
-  identical state on client and server builds.
+  identical state on client and server builds — exactly, not within a
+  tolerance (`simParity.test.ts`, §4.5).
+- **Networked movement has three layers of its own.** `tests/unit/netClient.test.ts`
+  tests each client network module against fakes. `tests/integration/netclient.test.ts`
+  runs those modules, headless and with no browser, against the real server
+  over real sockets with an injected clock. Each step waits for the server to
+  have the input before time moves, so the outcome never depends on how two
+  sockets' I/O interleaves. `tests/e2e/multiplayer.spec.ts` runs real
+  browsers, through a relay (`tests/fixtures/netConditioner.ts`) that adds
+  latency and drops a seeded fraction of input, ping and snapshot messages.
 
 ### Playwright specifics
 

@@ -1,6 +1,10 @@
 import { LogLevel, createLogger, setLogLevel } from "@nullpoint/shared";
 
 import { Game } from "./core/Game.ts";
+import { resolveMap } from "./map/index.ts";
+import { browserSocket, browserTimers, parseServerUrl } from "./net/browserSocket.ts";
+import { NetworkSession } from "./net/NetworkSession.ts";
+import { storedResumeToken } from "./net/resumeTokenStore.ts";
 
 const log = createLogger("boot");
 
@@ -29,9 +33,28 @@ async function bootstrap(): Promise<void> {
   const crosshair = requireElement("crosshair");
   const hitMarker = requireElement("hit-marker");
   const ammo = requireElement("ammo");
+  const netgraph = requireElement("netgraph");
+  const netStatus = requireElement("net-status");
+  const lookSettings = requireElement("look-settings");
 
-  const game = await Game.create({ container, hud, lockOverlay, crosshair, hitMarker, ammo });
+  const params = new URLSearchParams(window.location.search);
+  // `?map=` selects a map. Unknown ids fall back to the default rather than
+  // failing to start; the regression suites use it to load the training arena.
+  const map = resolveMap(params.get("map"));
+  const session = sessionIfAsked(params, map.id);
+  const game = await Game.create(
+    { container, hud, lockOverlay, crosshair, hitMarker, ammo, netgraph, netStatus, lookSettings },
+    map,
+    session,
+  );
   game.start();
+  if (session !== null) {
+    // Only once the first frame is drawn: building the game and compiling its
+    // shaders can hold the page for seconds on a slow machine, and a connected
+    // client that falls silent is disconnected (`NETWORK_PROTOCOL.md` §3). The
+    // banner shows how it goes.
+    afterFirstFrame(() => session.start().catch((error: unknown) => log.warn("not joined", error)));
+  }
 
   if (import.meta.env.DEV) {
     // Development-only automation surface. `import.meta.env.DEV` is statically
@@ -47,9 +70,58 @@ async function bootstrap(): Promise<void> {
         resetTargets: () => game.resetTargets(),
         healPlayer: () => game.healPlayer(),
         damagePlayer: (amount: number) => game.damagePlayer(amount),
+        dispose: () => game.dispose(),
       },
       configurable: true,
     });
+  }
+}
+
+/**
+ * Runs once the frame already requested has been drawn: a callback queued after
+ * the loop's runs after the loop's render. A page that draws nothing — a
+ * background tab — gets it after a second instead.
+ */
+function afterFirstFrame(run: () => void): void {
+  let done = false;
+  const once = (): void => {
+    if (done) return;
+    done = true;
+    run();
+  };
+  window.requestAnimationFrame(once);
+  window.setTimeout(once, 1000);
+}
+
+/**
+ * `?server=ws://localhost:8080` joins a server; without it the game runs the
+ * single-player sandbox, unchanged. `?name=` is the development token, which
+ * the server also takes as the display name.
+ *
+ * The session is created, not started: the client plays the map it has built,
+ * and a server running another one is refused at its welcome.
+ */
+function sessionIfAsked(params: URLSearchParams, mapId: string): NetworkSession | null {
+  const server = params.get("server");
+  if (server === null) return null;
+  const url = parseServerUrl(server).toString();
+  return new NetworkSession({
+    url,
+    token: params.get("name") ?? "player",
+    createSocket: browserSocket,
+    timers: browserTimers,
+    now: () => performance.now(),
+    mapId,
+    resumeStore: storedResumeToken(tabStorage(), url),
+  });
+}
+
+/** This tab's `sessionStorage`, or nothing where even reading the property throws (a blocked origin). */
+function tabStorage(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
   }
 }
 

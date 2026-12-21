@@ -2,8 +2,10 @@
 
 > **Status:** In development. A playable single-player third-person combat
 > prototype exists, and the authoritative server core — Phase 3, Server Core &
-> Transport — was formally completed on 2026-12-19; the browser client does not
-> yet connect to it (Phase 4). See `PROJECT_STATUS.md`.
+> Transport — was formally completed on 2026-12-19. Phase 4, Networked
+> Movement, was formally accepted on 2026-12-21: browsers join the server,
+> predict their own movement and see each other move. Phase 5, Combat, is
+> next. See `PROJECT_STATUS.md`.
 > Design decisions marked **OPEN** are undecided and must not be assumed.
 
 ---
@@ -160,6 +162,29 @@ Each must be decided by the developer before the phase that depends on it.
 | Q19 | Are third-party (free/CC) assets acceptable, or is all art to be self-made? | Phase 8 |
 | Q20 | Which browsers must be supported, and to what standard? §5 currently *assumes* Chromium-first, Firefox/Safari best-effort. | Phase 10 |
 | Q21 | What is the performance target, and on what reference hardware? §5 currently *assumes* 60 FPS at 1080p on a mid-range discrete GPU. | Phase 9 |
+| Q24 | Should players physically block each other? Today they pass through each other (Assumption A-1). Blocking is possible, but it would be a contact rule written in shared code, and it would mispredict for as long as two players touch, because a client sees the others where they were ~100 ms ago. | — (raised in Phase 4; nothing blocked) |
+| Q25 | Should input redundancy repeat the last 3 *messages'* commands instead of the last 3 *commands*? At 60 fps they are the same. Below that, a message carries several new commands (up to 5), so one lost message loses some for good and costs a correction. Repeating three messages' worth fits the existing 8-command limit down to 30 fps (2 new commands a message); below that it must choose what to drop. It changes the client's send rule (`NETWORK_PROTOCOL.md` §4.2) but no byte of the wire format. | — (raised in Phase 4; nothing blocked — it matters only on a slow or overloaded machine over a lossy link) |
+
+### Assumptions (Phase 4)
+
+Made to finish Phase 4 without deciding anything the developer has not. Each
+is **an assumption, not a decision**: it stands until the developer confirms or
+replaces it.
+
+| ID | Assumption | Why, and what would change it |
+| -- | ---------- | ----------------------------- |
+| A-1 | **Players do not collide with each other.** They pass through one another; walls and floors still collide. | Bit-exact prediction requires Rapier's broad phase to hold the static map and nothing else on both sides (`ARCHITECTURE.md` §4.5); a player capsule in it, anywhere, perturbs everyone's movement. Before Phase 4, players blocked each other only as a side effect of sharing one world. Q24 asks whether blocking is wanted. |
+| A-2 | Joining a server is a URL: `?server=ws://…&name=…`. `?server=` accepts only `localhost`, `127.0.0.1` and `[::1]`. | Interim, for local play (Q13). Loopback only, so a crafted link cannot send a player's token to someone else's server. Does **not** decide Q14 (how players find a match). |
+| A-3 | Networked play has **no bots and no training targets**. | They are client-side and not authoritative; Phase 5 decides whether they become server entities. |
+| A-4 | Remote players are drawn **without a weapon**, and the local weapon is cosmetic in networked play. | Combat is Phase 5 (Q4, Q5). |
+| A-5 | Positions and velocities stay `f32` on the wire. | Measured bandwidth needs no fixed-point encoding (`NETWORK_PROTOCOL.md` §1.2, §8). |
+| A-6 | In development auth, the token doubles as the requested display name, sanitised by the server. | Until Firebase supplies verified names in Phase 7 (`NETWORK_PROTOCOL.md` §4.1, §5.5). |
+| A-7 | Tests model packet loss **per message**: a relay drops a seeded fraction of `C_INPUT`, `C_PING`, `S_SNAPSHOT` and `S_PONG`, keeping order, and never the handshake or join/leave. | WebSocket runs over TCP, which neither loses nor reorders; real loss arrives as delay. Dropping whole messages is a harsher stand-in that exercises the same recovery paths — input redundancy, holding, baselines. |
+| A-8 | A joining player gets the next free spawn point in round-robin order, else a clear spot 1.2 m or 2.4 m around one; never inside a wall or another player. | Physics needs only that no two players start overlapping — MAP01 has 4 spawns and a room holds 8. Which spawn a player *should* get is a game-mode rule (Q2, Q8, Phase 6). |
+| A-9 | **A player whose connection ends without leaving is held for 120 s** (`RESUME_GRACE_MS`). Their client can resume them, with the same player id and the server's state of them (`NETWORK_PROTOCOL.md` §3.1). While held they stand where they stopped, are visible to everyone, and keep their place in the 8-player room. | Added after the Phase 4 playtest. A tab switched away from was reset to a spawn: its throttled timers let the idle timeout close it, and it rejoined as a new player. 120 s covers a tab left in the background while the player does something else, without leaving an absent player standing in a match for long. In combat (Phase 5) a held player is a target who cannot respond; Phase 6's match rules may want a shorter grace, or to hide held players. **Phase 7 must bind a resume to the verified uid**, so a token alone can never take over another account's player. |
+| A-10 | **Closing, reloading or navigating away from the page leaves at once.** The page rejoins as a new player at a spawn, and a held player is never left standing for the grace. A *duplicated* tab, which copies `sessionStorage` and so the token, joins as a new player while the original is connected. | The server tells a closed page from a lost connection by the browser's own `1001` close (RFC 6455), which Chromium sends for a closed tab, a reload, a navigation and a closed context (measured). A link that drops without one is held (A-9). Resuming across a deliberate reload as well would leave every closed tab standing in the room for 120 s. |
+| A-11 | **Look sensitivity defaults to 0.0012 rad/px**, about 5,200 px for a full turn, down from 0.0022. Each axis has its own multiplier, 0.10–3.00× in steps of 0.05, kept per browser in `localStorage`. | The developer found 0.0022 too fast and asked for a lower default with separate horizontal and vertical settings, without a settings system. Phase 9's settings menu will absorb the two sliders. |
+| A-12 | **Camera tuning after the playtest:** the lift starts below 1.5 m of boom (was 2.4 m); the pivot follows vertically at 9 /s, at most 0.45 m behind; a wall at the shoulder shortens the shoulder offset rather than the boom. | The playtest asked for a steady follow, a consistent distance and no shake, keeping the design. Each value is a feel judgement for the developer to confirm (`ARCHITECTURE.md` §4.2). |
 
 ### Answered
 

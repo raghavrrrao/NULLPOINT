@@ -7,12 +7,14 @@ import {
   ClientMessageType,
   MAP01_GAMEPLAY,
   PROTOCOL_VERSION,
+  RESUME_TOKEN_BYTES,
   ReasonCode,
   SNAPSHOT_HZ,
   ServerMessageType,
   StateFlag,
   decodeServerMessage,
   encodeClientMessage,
+  type RejectMessage,
   type ServerMessage,
   type SnapshotMessage,
   type WelcomeMessage,
@@ -209,7 +211,10 @@ before(async () => {
   await initPhysics();
   world = new ServerWorld(MAP01_GAMEPLAY);
   clock = new ManualClock();
-  server = new GameServer(world, { port: 0, devAuth: true, clock });
+  // Resumption off (a grace of 0): every test here shares one server and ends
+  // its clients by dropping the socket, which this suite asserts removes the
+  // player at once — v2's behaviour. Resumption is `resume.test.ts`'s.
+  server = new GameServer(world, { port: 0, devAuth: true, clock, resumeGraceMs: 0 });
   port = await server.ready();
   server.start();
 });
@@ -269,6 +274,53 @@ describe("connection lifecycle", () => {
     );
     const code = await client.closed();
     assert.equal(code, 4000 + ReasonCode.VersionMismatch);
+  });
+
+  it("tells a client on another version so, however that version lays out its hello", async () => {
+    // Another version's hello is laid out by that version: v3's is 16 bytes
+    // longer than v2's. A server that judged its length by its own layout first
+    // answered the first v3 client with "BadLength: type 0x1 declares 12 bytes,
+    // frame is 28", which says nothing of the real fault. Both directions here.
+    const helloFrom = (version: number): Uint8Array =>
+      encodeClientMessage({ type: ClientMessageType.Hello, protocolVersion: version, idToken: "player1" });
+    const older = helloFrom(PROTOCOL_VERSION - 1);
+    const newer = helloFrom(PROTOCOL_VERSION + 1);
+    const layouts = [
+      { version: PROTOCOL_VERSION - 1, frame: older.subarray(0, older.byteLength - RESUME_TOKEN_BYTES) },
+      { version: PROTOCOL_VERSION + 1, frame: Uint8Array.from([...newer, ...new Uint8Array(RESUME_TOKEN_BYTES)]) },
+    ];
+
+    // Every layout's answer is collected before comparing, so a failure shows
+    // what the server told each of them.
+    const answers: { hello: string; reason: ReasonCode; detail: string; closeCode: number; admitted: boolean }[] = [];
+    for (const { version, frame } of layouts) {
+      const playersBefore = server.diagnostics.players;
+      const client = await TestClient.connect();
+      client.send(frame);
+      const reject = await client.waitFor(
+        (m): m is RejectMessage => m.type === ServerMessageType.Reject,
+        2000,
+      );
+      answers.push({
+        hello: `v${version}, ${frame.byteLength} bytes`,
+        reason: reject.reasonCode,
+        detail: reject.detail,
+        closeCode: await client.closed(),
+        // Only a rise can be this hello's; an earlier test's player leaving late can only lower it.
+        admitted: server.diagnostics.players > playersBefore,
+      });
+    }
+
+    assert.deepEqual(
+      answers,
+      layouts.map(({ version, frame }) => ({
+        hello: `v${version}, ${frame.byteLength} bytes`,
+        reason: ReasonCode.VersionMismatch,
+        detail: `protocol ${version}, server speaks ${PROTOCOL_VERSION}`,
+        closeCode: 4000 + ReasonCode.VersionMismatch,
+        admitted: false,
+      })),
+    );
   });
 
   it("answers a ping with the echoed client time", async () => {

@@ -14,8 +14,11 @@ developer, built for entertainment.
 >
 > **Phase 3 (Server Core & Transport) was formally completed on 2026-12-19:** an authoritative Node
 > server accepts WebSocket connections, validates every frame, simulates
-> movement at a fixed 60 Hz and broadcasts snapshots. The browser client does
-> not connect to it yet — that is Phase 4. No Firebase yet.
+> movement at a fixed 60 Hz and broadcasts snapshots.
+>
+> **Phase 4 (Networked Movement) was formally completed on 2026-12-21:** up
+> to 8 browsers join one server, each predicts its own movement and sees the
+> others move. No combat over the network yet (Phase 5), no Firebase yet.
 > See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ---
@@ -41,6 +44,44 @@ Its defaults are the safe ones; each relaxation is an explicit setting:
 
 Firebase verification replaces development auth in Phase 7. Local only for now;
 TLS and hosting are Phase 10.
+
+## Playing together (local)
+
+Start both servers, then open the client with a `server` and a `name`:
+
+```
+npm run dev:server
+npm run dev
+```
+
+```
+http://localhost:5173/?server=ws://localhost:8080&name=alpha
+http://localhost:5173/?server=ws://localhost:8080&name=bravo
+```
+
+Each tab is one player — open two windows, or two browsers. Without `?server=`
+the client starts the single-player sandbox as before. `server` accepts only
+`localhost`, `127.0.0.1` and `[::1]`; `name` is the development token and the
+name the others see, cleaned up by the server and at most 32 bytes. `F4` shows
+the netgraph (latency, bandwidth, prediction corrections). The client plays the
+map it loaded — `MAP01` unless `?map=` says otherwise — and refuses a server
+running another, so for a server started with `NULLPOINT_MAP=TRAINING` add
+`&map=TRAINING`. Players pass through each other, and there are no bots,
+targets or shooting over the network until Phase 5.
+
+Switching to another tab is safe: a hidden tab stays connected, and one the
+browser freezes or that loses its connection gets its own player back, where it
+stood, if it returns within two minutes. Closing or reloading the tab leaves the
+game.
+
+Vite reloads the client when the code changes; the game server does not. After
+changing or pulling anything under `packages/shared` or `packages/server`, stop
+the server (`Ctrl+C`) and start it again. Its log line `protocol vN` and
+`GET /health`'s `protocolVersion` show which version it is running. A browser
+that shows *version mismatch*, or any disconnect on joining, usually means the
+two are out of step. Since protocol v3 the server answers a client on another
+version with *version mismatch*. A v2 or older server answers a v3 client with
+`BadLength: type 0x1 declares …`.
 
 ## Maps
 
@@ -121,7 +162,7 @@ Playwright needs its browser once: `npx playwright install chromium`.
 | Input | Action |
 | ----- | ------ |
 | `W` `A` `S` `D` | Move, relative to the camera |
-| Mouse | Look (click the canvas to capture the cursor, `Esc` to release) |
+| Mouse | Look (click the canvas to capture the cursor, `Esc` to release). Horizontal and vertical sensitivity are sliders on the pause screen, kept per browser |
 | Left mouse | Fire (automatic) |
 | Right mouse | Aim |
 | `R` | Reload |
@@ -130,6 +171,7 @@ Playwright needs its browser once: `npx playwright install chromium`.
 | `Space` | Jump |
 | `Ctrl` or `C` | Crouch |
 | `F3` | Toggle the development HUD |
+| `F4` | Toggle the netgraph (networked play) |
 
 The player character is Quaternius's **Superhero Male** (CC0), loaded from
 `assets/source/models/`. It ships with no animation clips, so locomotion is

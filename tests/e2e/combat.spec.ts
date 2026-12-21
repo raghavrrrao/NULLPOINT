@@ -8,6 +8,7 @@ import {
   expectEventually,
   findTarget,
   frames,
+  pixelsFor,
   recordFrames,
   resetTargets,
   snapshot,
@@ -416,7 +417,7 @@ test.describe("aim orientation", () => {
     await expectEventually(page, "aim stance engaged", (s) => s.aimAmount > 0.98);
 
     // Camera pitch is negative looking up (the boom drops below the pivot).
-    await applyMouseDelta(page, 0, -450);
+    await applyMouseDelta(page, 0, pixelsFor(-0.99));
     await frames(page, 6);
     const up = await snapshot(page);
     expect(up.cameraPitch).toBeLessThan(-0.4);
@@ -424,7 +425,7 @@ test.describe("aim orientation", () => {
     expect(up.poseAngles.torso, "torso should lean back").toBeGreaterThan(0.02);
     expect(up.poseAngles.head, "head should look up").toBeGreaterThan(0.02);
 
-    await applyMouseDelta(page, 0, 900);
+    await applyMouseDelta(page, 0, pixelsFor(1.98));
     await frames(page, 6);
     const down = await snapshot(page);
     expect(down.cameraPitch).toBeGreaterThan(0.4);
@@ -440,7 +441,7 @@ test.describe("aim orientation", () => {
     await page.mouse.down({ button: "right" });
     await expectEventually(page, "aim stance engaged", (s) => s.aimAmount > 0.98);
 
-    for (const delta of [-300, 600]) {
+    for (const delta of [pixelsFor(-0.66), pixelsFor(1.32)]) {
       await applyMouseDelta(page, 0, delta);
       await frames(page, 25);
       const state = await snapshot(page);
@@ -479,7 +480,7 @@ test.describe("aim orientation", () => {
     let worstGrip = 0;
     let worstAimError = 0;
     for (let i = 0; i < 24; i++) {
-      await applyMouseDelta(page, 300, 0);
+      await applyMouseDelta(page, pixelsFor(0.66), 0);
       await frames(page, 3);
       const s = await snapshot(page);
       worstGrip = Math.max(worstGrip, s.handGripError.right, s.handGripError.left);

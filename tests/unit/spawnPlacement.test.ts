@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { SpawnPoint, Vec3 } from "../../packages/shared/src/index.ts";
+import { placeSpawn } from "../../packages/server/src/rooms/spawnPlacement.ts";
+
+/** Interim spawn placement (`PROJECT.md` §6, Assumption A-8): never inside anyone. */
+
+const spawns: SpawnPoint[] = [
+  { id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, cover: "none" },
+  { id: "b", position: { x: 10, y: 0, z: 0 }, yaw: Math.PI / 2, cover: "none" },
+];
+
+/** Free everywhere except within `radius` of the taken points. */
+function standing(taken: Vec3[], radius = 0.8): (feet: Readonly<Vec3>) => boolean {
+  return (feet) => taken.every((point) => Math.hypot(point.x - feet.x, point.z - feet.z) >= radius);
+}
+
+describe("placeSpawn", () => {
+  it("takes the preferred spawn point when it is free", () => {
+    assert.equal(placeSpawn(spawns, 1, standing([])).id, "b");
+  });
+
+  it("moves on to the next free spawn point, in order", () => {
+    const placed = placeSpawn(spawns, 0, standing([{ x: 0, y: 0, z: 0 }]));
+    assert.equal(placed.id, "b");
+    assert.deepEqual(placed.position, { x: 10, y: 0, z: 0 });
+  });
+
+  it("goes beside a spawn point once all are taken, keeping its facing", () => {
+    const placed = placeSpawn(spawns, 0, standing([{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }]));
+    assert.equal(placed.id, "a");
+    assert.equal(placed.yaw, 0);
+    const offset = Math.hypot(placed.position.x, placed.position.z);
+    assert.ok(Math.abs(offset - 1.2) < 1e-9, `placed ${offset} m from the spawn point`);
+    // Behind it: model forward is −Z, so behind a yaw-0 spawn is +Z.
+    assert.ok(placed.position.z > 1.19, `placed at z=${placed.position.z}`);
+  });
+
+  it("asks that the spot beside a spawn point is reachable from it", () => {
+    const froms: (Readonly<Vec3> | undefined)[] = [];
+    placeSpawn(spawns, 0, (_feet, from) => {
+      froms.push(from);
+      return from !== undefined;
+    });
+    assert.equal(froms[0], undefined);
+    assert.deepEqual(froms.at(-1), spawns[0]?.position);
+  });
+
+  it("falls back to the preferred spawn point rather than refusing a player", () => {
+    assert.equal(placeSpawn(spawns, 1, () => false).id, "b");
+  });
+
+  it("refuses a map without spawn points", () => {
+    assert.throws(() => placeSpawn([], 0, () => true));
+  });
+});

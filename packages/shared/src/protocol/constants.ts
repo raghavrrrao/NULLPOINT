@@ -1,12 +1,17 @@
 /**
- * Wire constants for protocol v1.
+ * Wire constants for protocol v3.
  *
  * Every value here is transcribed from `NETWORK_PROTOCOL.md`, which is the
  * source of truth. If the two disagree the document wins and this file is wrong.
  */
 
-/** Bumped for **any** change to a payload layout, field width or id. */
-export const PROTOCOL_VERSION = 1;
+/**
+ * Bumped for **any** change to a payload layout, field width or id.
+ * v2 (Phase 4): `Button.Walk` (bit 9) and `S_WELCOME.mapId`.
+ * v3 (Phase 4): session resumption — `C_HELLO.resumeToken`, `S_WELCOME.flags`
+ * and `S_WELCOME.resumeToken`. See §10.
+ */
+export const PROTOCOL_VERSION = 3;
 
 /**
  * Snapshot broadcast rate, Hz.
@@ -86,13 +91,18 @@ export const Button = {
   Sprint: 1 << 6,
   /** Reserved until Phase 5 — carried on the wire, not yet acted on. */
   Fire: 1 << 7,
-  /** Reserved until Phase 5. */
+  /**
+   * Shouldering the weapon. Acted on by movement since Phase 4 (it turns the
+   * character to the aim and slows it); its combat meaning is Phase 5's.
+   */
   Aim: 1 << 8,
+  /** The walk modifier (v2). Movement mode confirmed by `PROJECT.md` Q9. */
+  Walk: 1 << 9,
 } as const;
 export type Button = (typeof Button)[keyof typeof Button];
 
-/** Bits 9–15 must be zero; anything set there is a protocol violation. */
-export const BUTTON_RESERVED_MASK = 0xfe00;
+/** Bits 10–15 must be zero; anything set there is a protocol violation. */
+export const BUTTON_RESERVED_MASK = 0xfc00;
 
 /** `EntityState.fieldMask` bits, serialised in ascending bit order. */
 export const EntityField = {
@@ -124,6 +134,13 @@ export type StateFlag = (typeof StateFlag)[keyof typeof StateFlag];
 /** Bits 3–7 of `stateFlags` must be zero. */
 export const STATE_FLAG_RESERVED_MASK = 0xf8;
 
+/** A session's resume token, bytes (v3, §3.1). All zero in `C_HELLO` means "none". */
+export const RESUME_TOKEN_BYTES = 16;
+
+/** `S_WELCOME.flags` bit 0 (v3): this connection resumed a suspended player. */
+export const WELCOME_FLAG_RESUMED = 1 << 0;
+export const WELCOME_FLAG_RESERVED_MASK = 0xfe;
+
 /** `S_SNAPSHOT.flags` bit 0: this snapshot is a baseline, not a delta. */
 export const SNAPSHOT_FLAG_FULL = 1 << 0;
 export const SNAPSHOT_FLAG_RESERVED_MASK = 0xfe;
@@ -134,6 +151,8 @@ export const LIMITS = {
   idTokenMaxBytes: 4096,
   detailMaxBytes: 256,
   displayNameMaxBytes: 32,
+  /** `S_WELCOME.mapId`, v2. Never empty — enforced by `WELCOME_MIN_BYTES`. */
+  mapIdMaxBytes: 32,
   commandCountMin: 1,
   commandCountMax: 8,
   /** `0` is "none"/"world", `65535` is "invalid". */
@@ -145,7 +164,6 @@ export const LIMITS = {
 export const FIXED_SIZES = {
   ping: 5,
   leave: 1,
-  welcome: 15,
   pong: 9,
   playerLeave: 5,
 } as const;
@@ -166,5 +184,20 @@ export const MAX_FULL_SNAPSHOT_ENTITIES = Math.floor(
 /** `C_INPUT` is `6 + commandCount * 10`. */
 export const INPUT_HEADER_BYTES = 6;
 export const INPUT_COMMAND_BYTES = 10;
-/** `C_HELLO` is `3 + 2 + tokenBytes`; nothing shorter than this can be valid. */
-export const HELLO_MIN_BYTES = 5;
+/**
+ * `C_HELLO` is `3 + 2 + tokenBytes + 16` (v3); nothing shorter can be valid.
+ * The fixed part around the token, so also what its length is judged by.
+ */
+export const HELLO_MIN_BYTES = 21;
+/** `S_WELCOME` is `15 + 2 + mapIdBytes + 1 + 16` (v3); the map id is at least one byte. */
+export const WELCOME_MIN_BYTES = 35;
+/** Bytes of any message ahead of its `protocolVersion`, and through it: the type and the `u16`. */
+export const VERSION_PREFIX_BYTES = 3;
+
+/**
+ * Baseline rules, §5.3: a client that has not acknowledged a snapshot for this
+ * long is sent a FULL one, ms.
+ */
+export const BASELINE_ACK_TIMEOUT_MS = 1000;
+/** A FULL snapshot goes to every client at least this often regardless, ms. */
+export const BASELINE_MAX_INTERVAL_MS = 5000;

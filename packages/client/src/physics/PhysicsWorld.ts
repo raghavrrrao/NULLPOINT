@@ -1,6 +1,6 @@
 import * as RAPIER from "@dimforge/rapier3d-compat";
 
-import { PLAYER_CONFIG, createLogger } from "@nullpoint/shared";
+import { CHARACTER_CONTROLLER, configureCharacterController, createLogger } from "@nullpoint/shared";
 
 const log = createLogger("physics");
 
@@ -98,16 +98,30 @@ export class PhysicsWorld {
     return { body, collider };
   }
 
+  /**
+   * A character controller configured by the shared `CHARACTER_CONTROLLER` —
+   * the same definition the server's uses, so prediction and authority agree
+   * on step height, slopes and snapping by construction.
+   */
   createCharacterController(): RAPIER.KinematicCharacterController {
-    const c = this.world.createCharacterController(PLAYER_CONFIG.colliderOffset);
-    c.setUp({ x: 0, y: 1, z: 0 });
-    c.enableAutostep(PLAYER_CONFIG.stepHeight, PLAYER_CONFIG.stepMinWidth, true);
-    c.enableSnapToGround(PLAYER_CONFIG.snapToGroundDistance);
-    c.setMaxSlopeClimbAngle(PLAYER_CONFIG.maxSlopeClimbAngle);
-    c.setMinSlopeSlideAngle(PLAYER_CONFIG.minSlopeSlideAngle);
-    // Nothing dynamic exists in Phase 1; leaving this on would only cost time.
-    c.setApplyImpulsesToDynamicBodies(false);
-    return c;
+    const controller = this.world.createCharacterController(CHARACTER_CONTROLLER.offset);
+    configureCharacterController(controller);
+    return controller;
+  }
+
+  /**
+   * Brings colliders up to date with bodies moved since the last step, without
+   * stepping. Reconciliation replays several ticks inside one frame, and each
+   * replayed solve must start where the previous one left the capsule.
+   *
+   * In networked play this is the only per-tick call, and the world is never
+   * stepped once the map is built: a step would put the player's capsule into
+   * the broad phase, whose contents change the character controller's result
+   * by rounding — and the server's world must hold the same thing, which is
+   * the static map and nothing else (`server/src/sim/world.ts`).
+   */
+  syncColliders(): void {
+    this.world.propagateModifiedBodyPositionsToColliders();
   }
 
   /** Creates the player's kinematic-position capsule at `feetPosition`. */

@@ -1,0 +1,275 @@
+/**
+ * The character's physics contract — the one definition of how a player capsule
+ * is configured and the one order in which a tick runs.
+ *
+ * Prediction only works if the client and the server agree about what an input
+ * does, and that depends on more than `stepCharacterMovement`: the controller's
+ * step height, slope limits and snap distance, the crouch headroom rule, and the
+ * order of crouch → integrate → collide → commit → place. Each side used to
+ * write those out itself, identically by discipline. They are now written once,
+ * here, and each side supplies only a thin adapter that turns these calls into
+ * Rapier calls.
+ *
+ * `shared` cannot import Rapier (`ARCHITECTURE.md` §3.2), so the controller is
+ * described by the subset of `KinematicCharacterController` it needs; Rapier's
+ * own class satisfies that shape structurally.
+ */
+
+import { PLAYER_CONFIG, capsuleHalfHeight, type PlayerConfig } from "../constants/player.ts";
+import { vec3, type Vec3 } from "../math/index.ts";
+import type { CharacterSimState, MoveIntent } from "../types/index.ts";
+import { commitMovementResult, stepCharacterMovement } from "./movement.ts";
+
+/** Every setting a player's kinematic character controller is created with. */
+export interface CharacterControllerSettings {
+  /** Collide-and-slide skin width, m. */
+  readonly offset: number;
+  readonly up: Readonly<Vec3>;
+  readonly autostep: {
+    readonly maxHeight: number;
+    readonly minWidth: number;
+    readonly includeDynamicBodies: boolean;
+  };
+  readonly snapToGroundDistance: number;
+  readonly maxSlopeClimbAngle: number;
+  readonly minSlopeSlideAngle: number;
+  readonly applyImpulsesToDynamicBodies: boolean;
+}
+
+/** Derived from `PLAYER_CONFIG`, so a tuning change reaches both sides at once. */
+export const CHARACTER_CONTROLLER: CharacterControllerSettings = {
+  offset: PLAYER_CONFIG.colliderOffset,
+  up: { x: 0, y: 1, z: 0 },
+  autostep: {
+    maxHeight: PLAYER_CONFIG.stepHeight,
+    minWidth: PLAYER_CONFIG.stepMinWidth,
+    includeDynamicBodies: true,
+  },
+  snapToGroundDistance: PLAYER_CONFIG.snapToGroundDistance,
+  maxSlopeClimbAngle: PLAYER_CONFIG.maxSlopeClimbAngle,
+  minSlopeSlideAngle: PLAYER_CONFIG.minSlopeSlideAngle,
+  // Nothing in the game is a dynamic body; pushing one would only cost time.
+  applyImpulsesToDynamicBodies: false,
+};
+
+/** The part of Rapier's `KinematicCharacterController` that configuration touches. */
+export interface CharacterControllerSetup {
+  setUp(vector: { x: number; y: number; z: number }): void;
+  enableAutostep(maxHeight: number, minWidth: number, includeDynamicBodies: boolean): void;
+  enableSnapToGround(distance: number): void;
+  setMaxSlopeClimbAngle(angle: number): void;
+  setMinSlopeSlideAngle(angle: number): void;
+  setApplyImpulsesToDynamicBodies(enabled: boolean): void;
+}
+
+/**
+ * Applies {@link CHARACTER_CONTROLLER} to a freshly created controller. The
+ * offset is not here because Rapier takes it at creation:
+ * `world.createCharacterController(CHARACTER_CONTROLLER.offset)`.
+ */
+export function configureCharacterController(
+  controller: CharacterControllerSetup,
+  settings: CharacterControllerSettings = CHARACTER_CONTROLLER,
+): void {
+  controller.setUp(settings.up);
+  controller.enableAutostep(
+    settings.autostep.maxHeight,
+    settings.autostep.minWidth,
+    settings.autostep.includeDynamicBodies,
+  );
+  controller.enableSnapToGround(settings.snapToGroundDistance);
+  controller.setMaxSlopeClimbAngle(settings.maxSlopeClimbAngle);
+  controller.setMinSlopeSlideAngle(settings.minSlopeSlideAngle);
+  controller.setApplyImpulsesToDynamicBodies(settings.applyImpulsesToDynamicBodies);
+}
+
+/** Half-height of the capsule's cylinder standing or crouched, m. */
+export function characterHalfHeight(crouching: boolean, config: PlayerConfig = PLAYER_CONFIG): number {
+  return capsuleHalfHeight(crouching ? config.crouchHeight : config.standHeight, config.radius);
+}
+
+/**
+ * Where the capsule's centre goes for a character whose feet are at `feet`.
+ * Rapier capsules are centred on their body; the simulation tracks feet.
+ */
+export function capsuleCentre(
+  feet: Readonly<Vec3>,
+  crouching: boolean,
+  out: Vec3,
+  config: PlayerConfig = PLAYER_CONFIG,
+): Vec3 {
+  out.x = feet.x;
+  out.y = feet.y + characterHalfHeight(crouching, config) + config.radius;
+  out.z = feet.z;
+  return out;
+}
+
+/**
+ * The physics operations a character tick needs, and nothing else.
+ *
+ * Each side implements this over its own Rapier world in a few lines. None of
+ * the methods makes a decision — every number and every rule is supplied by the
+ * caller, from this module.
+ */
+export interface CharacterPhysics {
+  /** Resizes the capsule's cylinder to `halfHeight`. The radius never changes. */
+  setCapsuleHalfHeight(halfHeight: number): void;
+  /** Teleports the capsule so its centre is at `centre`. */
+  placeCapsule(centre: Readonly<Vec3>): void;
+  /** Sweeps a sphere straight up. True if it hits anything other than this character. */
+  sweepUpBlocked(origin: Readonly<Vec3>, radius: number, distance: number): boolean;
+  /**
+   * Collide-and-slide `requested` from the capsule's current position. Writes the
+   * displacement actually achieved into `applied` and returns whether the
+   * character ended grounded.
+   */
+  moveCapsule(requested: Readonly<Vec3>, applied: Vec3): boolean;
+}
+
+/**
+ * Radius of the headroom probe as a fraction of the capsule's. Slightly smaller
+ * so a character standing against a wall does not graze it.
+ */
+const HEADROOM_PROBE_SCALE = 0.92;
+
+/** Scratch space for one character tick. One per character; never shared. */
+export interface CharacterTickScratch {
+  readonly requested: Vec3;
+  readonly applied: Vec3;
+  readonly centre: Vec3;
+  readonly probe: Vec3;
+}
+
+export function createCharacterTickScratch(): CharacterTickScratch {
+  return { requested: vec3(), applied: vec3(), centre: vec3(), probe: vec3() };
+}
+
+/**
+ * True when a standing capsule fits at `feet`.
+ *
+ * A sphere sweep rather than a ray: the capsule has width, and a ray up the
+ * centre line happily stands the player into a beam their shoulders would hit.
+ * The sweep starts at the crouched capsule's top sphere and travels the height
+ * difference.
+ */
+export function hasHeadroomToStand(
+  feet: Readonly<Vec3>,
+  physics: CharacterPhysics,
+  probe: Vec3,
+  config: PlayerConfig = PLAYER_CONFIG,
+): boolean {
+  const gap = config.standHeight - config.crouchHeight;
+  if (gap <= 0) return true;
+  probe.x = feet.x;
+  probe.y = feet.y + config.crouchHeight - config.radius;
+  probe.z = feet.z;
+  return !physics.sweepUpBlocked(probe, config.radius * HEADROOM_PROBE_SCALE, gap);
+}
+
+/**
+ * Applies a crouch request, refusing to stand up when something is overhead.
+ * The capsule is resized about the feet, not its centre, so the feet stay on
+ * the floor.
+ */
+export function resolveCrouch(
+  state: CharacterSimState,
+  wantsCrouch: boolean,
+  physics: CharacterPhysics,
+  scratch: CharacterTickScratch,
+  config: PlayerConfig = PLAYER_CONFIG,
+): void {
+  if (wantsCrouch === state.crouching) return;
+  if (!wantsCrouch && !hasHeadroomToStand(state.position, physics, scratch.probe, config)) return;
+
+  state.crouching = wantsCrouch;
+  physics.setCapsuleHalfHeight(characterHalfHeight(wantsCrouch, config));
+  physics.placeCapsule(capsuleCentre(state.position, wantsCrouch, scratch.centre, config));
+}
+
+/**
+ * Rounds position and velocity to 32-bit floats — the precision `S_SNAPSHOT`
+ * carries them at (§5.3).
+ *
+ * The simulation keeps its state *at* wire precision, on both sides, so that
+ * the server's state and the state a client reads from a snapshot are the same
+ * numbers, not merely close ones. They have to be: the character controller
+ * makes discrete decisions — whether a seam between two floor boxes catches
+ * the capsule, whether a step is climbed — and a difference of 1e-7 m can flip
+ * one, which turns a rounding error into a full tick of divergence. Measured,
+ * not theoretical: without this a client reconciling against MAP01 corrected
+ * every few seconds by exactly one tick of sprint, 0.13 m.
+ *
+ * The cost is nothing anyone can see: 1 ulp of f32 at 100 m is under 10 µm.
+ */
+export function quantiseCharacterState(state: CharacterSimState): void {
+  state.position.x = Math.fround(state.position.x);
+  state.position.y = Math.fround(state.position.y);
+  state.position.z = Math.fround(state.position.z);
+  state.velocity.x = Math.fround(state.velocity.x);
+  state.velocity.y = Math.fround(state.velocity.y);
+  state.velocity.z = Math.fround(state.velocity.z);
+}
+
+/**
+ * Advances one character by one fixed tick. **The** tick: the client's
+ * prediction, its reconciliation replay and the server's authority all call
+ * this, so the order below cannot differ between them.
+ *
+ * 1. crouch — first, because it changes the collider the solve runs against;
+ * 2. integrate — `stepCharacterMovement` decides where the character wants to go;
+ * 3. collide — the physics answers where it actually ends up;
+ * 4. commit — the result is written back to the simulation state, at wire
+ *    precision ({@link quantiseCharacterState});
+ * 5. place — the capsule is moved to match, ready for the next tick.
+ */
+export function advanceCharacter(
+  state: CharacterSimState,
+  intent: MoveIntent,
+  dt: number,
+  physics: CharacterPhysics,
+  scratch: CharacterTickScratch,
+  config: PlayerConfig = PLAYER_CONFIG,
+): void {
+  resolveCrouch(state, intent.crouch, physics, scratch, config);
+  stepCharacterMovement(state, intent, dt, config, scratch.requested);
+  const grounded = physics.moveCapsule(scratch.requested, scratch.applied);
+  commitMovementResult(state, scratch.applied, scratch.requested, grounded, dt, config);
+  quantiseCharacterState(state);
+  physics.placeCapsule(capsuleCentre(state.position, state.crouching, scratch.centre, config));
+}
+
+/**
+ * Makes the capsule match `state` exactly — its height for the crouch flag and
+ * its position for the feet. Used on spawn and when reconciliation rewinds the
+ * character to an authoritative state. The state is brought to wire precision
+ * first, so a spawn point that f32 cannot represent starts both sides from the
+ * same numbers.
+ */
+export function placeCharacter(
+  state: CharacterSimState,
+  physics: CharacterPhysics,
+  scratch: CharacterTickScratch,
+  config: PlayerConfig = PLAYER_CONFIG,
+): void {
+  quantiseCharacterState(state);
+  physics.setCapsuleHalfHeight(characterHalfHeight(state.crouching, config));
+  physics.placeCapsule(capsuleCentre(state.position, state.crouching, scratch.centre, config));
+}
+
+/** Copies every field of a character state, so a history entry is not aliased. */
+export function copyCharacterState(from: Readonly<CharacterSimState>, to: CharacterSimState): CharacterSimState {
+  to.position.x = from.position.x;
+  to.position.y = from.position.y;
+  to.position.z = from.position.z;
+  to.velocity.x = from.velocity.x;
+  to.velocity.y = from.velocity.y;
+  to.velocity.z = from.velocity.z;
+  to.yaw = from.yaw;
+  to.grounded = from.grounded;
+  to.crouching = from.crouching;
+  to.measuredSpeed = from.measuredSpeed;
+  to.timeSinceGrounded = from.timeSinceGrounded;
+  to.jumpBufferRemaining = from.jumpBufferRemaining;
+  to.movementState = from.movementState;
+  return to;
+}

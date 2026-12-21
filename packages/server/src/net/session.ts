@@ -6,11 +6,13 @@ import {
   SIM_HZ,
   SNAPSHOT_HZ,
   ServerMessageType,
+  WELCOME_FLAG_RESUMED,
   checkClientFrameLength,
   closeCodeFor,
   decodeClientMessage,
   encodeServerMessage,
   preflightClientFrame,
+  truncateUtf8,
   type ServerMessage,
 } from "@nullpoint/shared";
 
@@ -64,9 +66,23 @@ export interface SessionAction {
 
 const NOTHING: SessionAction = { send: [] };
 
+/** Who a successful handshake made this connection. */
+export interface Admission {
+  readonly playerId: number;
+  /** True when it took back a suspended player rather than joining as a new one. */
+  readonly resumed: boolean;
+  /** The token for this connection's own resumption, should it drop (§3.1). */
+  readonly resumeToken: Uint8Array;
+}
+
 export interface SessionHooks {
-  /** Called once the handshake succeeds. Returns the assigned player id. */
-  onHandshake(displayName: string): number;
+  /**
+   * Called once the client has authenticated. `requestedName` is untrusted; the
+   * room validates it. `resumeToken` is untrusted too: it resumes a player only
+   * if it is that suspended player's current token. Returns `null` when the
+   * client may neither resume nor join — the room is full.
+   */
+  onHandshake(requestedName: string, resumeToken: Uint8Array | undefined, nowMs: number): Admission | null;
   onLeave(reason: ReasonCode): void;
 }
 
@@ -74,6 +90,10 @@ export class Session {
   /** Assigned on a successful handshake; `0` means "not yet identified". */
   private playerId = 0;
   private handshakeComplete = false;
+  /** The client said goodbye (`C_LEAVE`): its player is not kept for it (§3.1). */
+  private leftOnPurpose = false;
+  /** The handshake took back a suspended player (§3.1). */
+  private resumedPlayer = false;
   private rejectedInputs = 0;
   /** Newest `sequence` any `C_INPUT` on this connection has carried. */
   private newestSequence = 0;
@@ -93,10 +113,14 @@ export class Session {
     this.room = room;
     this.hooks = hooks;
     this.devAuth = devAuth;
+    // Each burst is 12 s of the client's normal traffic — the 10 s idle window
+    // and a fifth more. A connection allowed to be silent that long may deliver
+    // that much at once (a stall at either end, or bunching in transit) without
+    // being taken for a flood; the sustained rates bound everything else.
     this.limits = {
       hello: new RateLimit(1, 1, nowMs),
-      input: new RateLimit(90, 120, nowMs),
-      ping: new RateLimit(4, 8, nowMs),
+      input: new RateLimit(90, 720, nowMs),
+      ping: new RateLimit(4, 24, nowMs),
       leave: new RateLimit(1, 1, nowMs),
     };
   }
@@ -107,6 +131,14 @@ export class Session {
 
   get identified(): boolean {
     return this.handshakeComplete;
+  }
+
+  get leftGracefully(): boolean {
+    return this.leftOnPurpose;
+  }
+
+  get resumed(): boolean {
+    return this.resumedPlayer;
   }
 
   get rejectedInputCount(): number {
@@ -162,7 +194,7 @@ export class Session {
     const message = decoded.message;
     switch (message.type) {
       case ClientMessageType.Hello:
-        return this.handleHello(message.idToken, serverTimeMs);
+        return this.handleHello(message.idToken, message.resumeToken, nowMs, serverTimeMs);
 
       case ClientMessageType.Input: {
         // A client may not acknowledge a tick the server has not reached.
@@ -184,6 +216,8 @@ export class Session {
           );
         }
         this.newestSequence = newest;
+        // The acknowledgement decides this client's next delta baseline (§5.3).
+        this.room.acknowledgeSnapshot(this.playerId, message.ackSnapshotTick, nowMs);
         this.room.enqueueInput(this.playerId, message.commands);
         return NOTHING;
       }
@@ -200,6 +234,7 @@ export class Session {
         };
 
       case ClientMessageType.Leave:
+        this.leftOnPurpose = true;
         this.hooks.onLeave(ReasonCode.Normal);
         // §3 and §4.4: a graceful leave closes with the standard 1000, not the
         // 4000-range code that signals the server refused something.
@@ -228,23 +263,34 @@ export class Session {
    * token and assigns a throwaway identity. The wire format is identical in both
    * modes — only the check differs — and this path is gated behind a flag that
    * a production start refuses.
+   *
+   * In development auth the token doubles as the requested display name, so two
+   * local browsers can tell each other apart. It is untrusted text: the room
+   * validates and caps it (SEC-8). From Phase 7 the name comes from the
+   * verified token instead.
    */
-  private handleHello(idToken: string, serverTimeMs: number): SessionAction {
+  private handleHello(
+    idToken: string,
+    resumeToken: Uint8Array | undefined,
+    nowMs: number,
+    serverTimeMs: number,
+  ): SessionAction {
     if (!this.devAuth) {
       return this.reject(ReasonCode.AuthFailed, "token verification is not available until Phase 7");
     }
     if (idToken.length === 0 || idToken.length > LIMITS.idTokenMaxBytes) {
       return this.reject(ReasonCode.AuthFailed, "malformed development token");
     }
-    // Capacity is checked only once the client has authenticated, so an
-    // anonymous connection learns nothing about the room.
-    if (this.room.isFull) {
+    // Capacity is decided only once the client has authenticated, so an
+    // anonymous connection learns nothing about the room. A resume is admitted
+    // even to a full room: the player it takes back already holds a place.
+    const admission = this.hooks.onHandshake(idToken, resumeToken, nowMs);
+    if (admission === null) {
       return this.reject(ReasonCode.RoomFull, "room is full");
     }
 
-    // Throwaway identity. A real display name comes from a verified token.
-    const displayName = `dev-${idToken.slice(0, 8)}`;
-    this.playerId = this.hooks.onHandshake(displayName);
+    this.playerId = admission.playerId;
+    this.resumedPlayer = admission.resumed;
     this.handshakeComplete = true;
 
     return {
@@ -257,6 +303,9 @@ export class Session {
           currentTick: this.room.tick,
           simHz: SIM_HZ,
           snapshotHz: SNAPSHOT_HZ,
+          mapId: this.room.map.id,
+          flags: admission.resumed ? WELCOME_FLAG_RESUMED : 0,
+          resumeToken: admission.resumeToken,
         }),
       ],
     };
@@ -267,7 +316,13 @@ export class Session {
     const frames: Uint8Array[] = [];
     try {
       frames.push(
-        encodeServerMessage({ type: ServerMessageType.Reject, reasonCode: reason, detail: fitUtf8(detail, LIMITS.detailMaxBytes) }),
+        encodeServerMessage({
+          type: ServerMessageType.Reject,
+          reasonCode: reason,
+          // Capped without splitting a character, so a long detail can never
+          // make the encoder refuse the rejection it explains.
+          detail: truncateUtf8(detail, LIMITS.detailMaxBytes),
+        }),
       );
     } catch {
       // Encoding a rejection must never itself break the close path.
@@ -282,21 +337,3 @@ export class Session {
   }
 }
 
-/**
- * Truncates to at most `maxBytes` of UTF-8 without splitting a character, so a
- * diagnostic detail can never overflow its field (and so be dropped by the
- * encoder's range check along with the rejection it explains).
- */
-function fitUtf8(text: string, maxBytes: number): string {
-  const encoder = new TextEncoder();
-  if (encoder.encode(text).length <= maxBytes) return text;
-  let out = "";
-  let used = 0;
-  for (const char of text) {
-    const size = encoder.encode(char).length;
-    if (used + size > maxBytes) break;
-    out += char;
-    used += size;
-  }
-  return out;
-}

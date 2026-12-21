@@ -35,6 +35,15 @@ export class ThirdPersonCamera {
   /** Current boom length after collision, eased outward on release. */
   private currentDistance = config.distance;
 
+  /**
+   * Share of the wanted shoulder offset the boom may start at, after collision:
+   * pulled in at once, eased back out, the same as the boom. A share rather
+   * than metres, so that in the open (1) the offset follows the aim transition
+   * exactly, and easing back out settles on whatever offset is wanted instead
+   * of overshooting toward one and being cut off.
+   */
+  private shoulderShare = 1;
+
   private readonly desiredPosition = new THREE.Vector3();
   private readonly offsetDirection = new THREE.Vector3();
 
@@ -76,6 +85,10 @@ export class ThirdPersonCamera {
    */
   private recoilPitch = 0;
   private recoilYaw = 0;
+
+  /** Radians of look per pixel of mouse movement, per axis. */
+  private horizontalSensitivity = config.sensitivity;
+  private verticalSensitivity = config.sensitivity;
 
   /** Excludes a collider — the followed character — from camera collision. */
   ignoreCollider(collider: RAPIER.Collider): void {
@@ -155,6 +168,25 @@ export class ThirdPersonCamera {
     return this.pitchAngle;
   }
 
+  /** Sets the look sensitivity, radians per pixel, horizontal and vertical. */
+  setLookSensitivity(horizontal: number, vertical: number): void {
+    this.horizontalSensitivity = horizontal;
+    this.verticalSensitivity = vertical;
+  }
+
+  /** Radians per pixel, per axis. Development hook. */
+  get lookSensitivity(): { horizontal: number; vertical: number } {
+    return { horizontal: this.horizontalSensitivity, vertical: this.verticalSensitivity };
+  }
+
+  /**
+   * Turns the view by an angle, radians — for the game placing the view, as on
+   * spawn. Positive turns left, matching yaw. Not scaled by sensitivity.
+   */
+  turnBy(radians: number): void {
+    this.yawAngle += radians;
+  }
+
   /**
    * Applies raw pointer-lock mouse movement, in pixels.
    *
@@ -167,9 +199,9 @@ export class ThirdPersonCamera {
   applyMouseDelta(deltaX: number, deltaY: number): void {
     // Deliberately not wrapped. Horizontal look is unlimited: it accumulates for
     // as long as the player keeps moving the mouse, in either direction.
-    this.yawAngle -= deltaX * config.sensitivity;
+    this.yawAngle -= deltaX * this.horizontalSensitivity;
     this.pitchAngle = clamp(
-      this.pitchAngle + deltaY * config.sensitivity,
+      this.pitchAngle + deltaY * this.verticalSensitivity,
       config.minPitch,
       config.maxPitch,
     );
@@ -205,9 +237,13 @@ export class ThirdPersonCamera {
       this.pivot.set(goalX, goalY, goalZ);
       this.pivotInitialised = true;
     } else {
+      // Vertically the pivot follows more loosely than across the ground, so the
+      // view climbs stairs instead of jumping with each step; the cap keeps a
+      // fall or a jump from leaving the character out of frame.
+      const pivotY = damp(this.pivot.y, goalY, config.verticalFollowDamp, dt);
       this.pivot.set(
         damp(this.pivot.x, goalX, config.followDamp, dt),
-        damp(this.pivot.y, goalY, config.followDamp, dt),
+        clamp(pivotY, goalY - config.maxVerticalLag, goalY + config.maxVerticalLag),
         damp(this.pivot.z, goalZ, config.followDamp, dt),
       );
     }
@@ -216,8 +252,20 @@ export class ThirdPersonCamera {
     const viewYaw = this.viewYawUnbounded;
     const rightX = Math.cos(viewYaw);
     const rightZ = -Math.sin(viewYaw);
-    const shoulderX = rightX * shoulderOffset;
-    const shoulderZ = rightZ * shoulderOffset;
+
+    // The boom starts at the shoulder, so the shoulder must be in open space.
+    // It used to be taken on trust: with a wall at the right shoulder that point
+    // sat inside the wall, the boom sweep — starting in contact — found no room
+    // at all, and the camera collapsed into the character's head for as long as
+    // the wall was there. Swept from the pivot, which the character's own
+    // capsule keeps clear of walls.
+    // Both stances' offsets are to the right, and positive.
+    const share = shoulderOffset > 1e-6 ? this.resolveShoulder(rightX, rightZ, shoulderOffset) / shoulderOffset : 1;
+    this.shoulderShare =
+      share < this.shoulderShare ? share : damp(this.shoulderShare, share, config.reboundDamp, dt);
+    const shoulder = shoulderOffset * this.shoulderShare;
+    const shoulderX = rightX * shoulder;
+    const shoulderZ = rightZ * shoulder;
 
     const originX = this.pivot.x + shoulderX;
     const originY = this.pivot.y;
@@ -317,10 +365,27 @@ export class ThirdPersonCamera {
     return clamp(hit.distance - config.collisionPadding, floor, maxDistance);
   }
 
+  /**
+   * Sweeps from the pivot toward the right shoulder and returns how far right,
+   * up to `offset`, the boom may start, m. Same sphere and padding as the boom.
+   */
+  private resolveShoulder(rightX: number, rightZ: number, offset: number): number {
+    const hit = this.physics.sweepSphere(
+      { x: this.pivot.x, y: this.pivot.y, z: this.pivot.z },
+      { x: rightX, y: 0, z: rightZ },
+      config.collisionRadius,
+      offset,
+      this.ignoredCollider,
+    );
+    if (hit === null) return offset;
+    return clamp(hit.distance - config.collisionPadding, 0, offset);
+  }
+
   /** Places the camera without smoothing. Used on spawn so frame one is correct. */
   snapTo(targetX: number, targetY: number, targetZ: number, pivotHeight: number): void {
     this.pivotInitialised = false;
     this.currentDistance = config.distance;
+    this.shoulderShare = 1;
     this.collisionLift = 0;
     this.aimBlend = this.aimHeld ? 1 : 0;
     this.update(targetX, targetY, targetZ, pivotHeight, 1);

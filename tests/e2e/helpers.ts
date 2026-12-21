@@ -1,5 +1,7 @@
 import type { ConsoleMessage, Page } from "@playwright/test";
 
+import { CAMERA_CONFIG } from "../../packages/shared/src/constants/camera.ts";
+
 export interface GameSnapshot {
   position: { x: number; y: number; z: number };
   velocity: { x: number; y: number; z: number };
@@ -14,6 +16,10 @@ export interface GameSnapshot {
   cameraBoom: number;
   /** Extra pitch added by collision, radians. */
   cameraLift: number;
+  /** Effective look sensitivity, radians per pixel, per axis. */
+  lookSensitivity: { horizontal: number; vertical: number };
+  /** The player's saved scale on the default, per axis. */
+  lookSettings: { horizontal: number; vertical: number };
   cameraPosition: [number, number, number];
   fps: number;
   drawCalls: number;
@@ -103,8 +109,20 @@ export interface GameSnapshot {
   }>;
 }
 
-/** Mouse sensitivity from `CAMERA_CONFIG`, needed to convert angles to pixels. */
-export const MOUSE_SENSITIVITY = 0.0022;
+/**
+ * The default mouse sensitivity, radians per pixel, needed to convert angles to
+ * pixels. Each test starts with fresh storage, so no saved setting scales it.
+ */
+export const MOUSE_SENSITIVITY = CAMERA_CONFIG.sensitivity;
+
+/**
+ * Whole pixels of mouse movement that turn the view by `radians` at the default
+ * sensitivity. Tests are written in angles, so changing the default does not
+ * quietly change what they test.
+ */
+export function pixelsFor(radians: number): number {
+  return Math.round(radians / MOUSE_SENSITIVITY);
+}
 
 /** Collects console errors and page exceptions for the lifetime of a test. */
 export class ConsoleWatcher {

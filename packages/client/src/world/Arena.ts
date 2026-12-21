@@ -5,6 +5,7 @@ import { createLogger } from "@nullpoint/shared";
 import type { PhysicsWorld } from "../physics/PhysicsWorld.ts";
 import type { DamageableRegistry } from "../combat/DamageableRegistry.ts";
 import { SURFACE_COLOURS, type ArenaBox } from "./arenaLayout.ts";
+import { addMapColliders } from "./mapColliders.ts";
 import { TrainingTarget } from "./TrainingTarget.ts";
 import type { DecorBox, MapDefinition } from "../map/types.ts";
 
@@ -30,11 +31,11 @@ export class Arena {
     this.group.name = `map-${map.id}`;
     this.map = map;
 
+    // Meshes and colliders from the same list, so nothing solid is invisible
+    // and nothing visible is not solid.
     const boxes = map.geometry;
-    for (const box of boxes) {
-      this.group.add(this.createMesh(box));
-      this.createCollider(physics, box);
-    }
+    for (const box of boxes) this.group.add(this.createMesh(box));
+    addMapColliders(physics, boxes);
 
     for (const box of map.decor) {
       this.group.add(this.createDecorMesh(box));
@@ -135,20 +136,6 @@ export class Arena {
     mesh.receiveShadow = true;
     return mesh;
   }
-
-  private createCollider(physics: PhysicsWorld, box: ArenaBox): void {
-    const quaternion = new THREE.Quaternion();
-    if (box.rotation !== undefined) {
-      quaternion.setFromEuler(new THREE.Euler(box.rotation[0], box.rotation[1], 0));
-    }
-
-    physics.addStaticBox(
-      { x: box.position[0], y: box.position[1], z: box.position[2] },
-      { x: box.size[0] / 2, y: box.size[1] / 2, z: box.size[2] / 2 },
-      { x: quaternion.x, y: quaternion.y, z: quaternion.z, w: quaternion.w },
-    );
-  }
-
 
   dispose(): void {
     for (const target of this.targets) target.dispose();

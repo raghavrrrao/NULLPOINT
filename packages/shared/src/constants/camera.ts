@@ -63,15 +63,30 @@ export interface CameraConfig {
   /** Highest pitch, radians. */
   readonly maxPitch: number;
 
-  /** Rate at which the pivot chases the character. */
+  /** Rate at which the pivot chases the character across the ground. */
   readonly followDamp: number;
+  /**
+   * Rate at which the pivot follows the character up and down. Looser than
+   * `followDamp`, so stair steps — each a sudden 0.3 m rise of the feet — read
+   * as a climb rather than a bob of the whole view.
+   */
+  readonly verticalFollowDamp: number;
+  /**
+   * Furthest the pivot may trail the character vertically, m. The looser
+   * vertical follow would otherwise let a fall or a jump carry the character out
+   * of frame.
+   */
+  readonly maxVerticalLag: number;
   /**
    * Rate at which the boom extends back out after an obstruction clears.
    * Pulling in is instant; easing out prevents the camera popping through a
    * wall it has only just cleared.
    */
   readonly reboundDamp: number;
-  /** Radius of the sphere cast used for camera collision, m. */
+  /**
+   * Radius of the sphere cast used for camera collision, m. Both sweeps use it:
+   * pivot to shoulder, then shoulder along the boom.
+   */
   readonly collisionRadius: number;
   /** Extra clearance kept between the camera and a surface, m. */
   readonly collisionPadding: number;
@@ -102,7 +117,12 @@ export const CAMERA_CONFIG: CameraConfig = {
   // at all would produce a non-zero shortfall and start tilting the view — the
   // same defect that once fired the lift on every aim and threw shots off the
   // crosshair.
-  comfortableDistance: 2.4,
+  //
+  // Lowered from 2.4 m after the Phase 4 playtest. At 2.4 m the lift began as
+  // soon as anything came within 2.4 m behind the player, so running past cover
+  // tilted the view 15–20° up and back down again. Below 1.5 m the camera really
+  // is crowding the character, which is the case the lift exists for.
+  comfortableDistance: 1.5,
   // ~72°. Against a tall wall the boom available at pitch p is roughly
   // (gap / cos p), so the angle has to be steep to buy back real distance:
   // at 27° almost nothing is recovered, at 72° it is over three times the gap.
@@ -124,11 +144,20 @@ export const CAMERA_CONFIG: CameraConfig = {
   crouchPivotHeight: 1.02,
   shoulderOffset: 0.55,
 
-  sensitivity: 0.0022,
+  // The default, radians per pixel; each axis is scaled by the player's own
+  // setting (`client/src/settings/lookSettings.ts`). Lowered from 0.0022 after
+  // the Phase 4 playtest found it too fast: 0.0012 turns a full circle in about
+  // 5,200 px. Read with pointer lock's unadjusted movement where the browser
+  // offers it, so no operating-system acceleration sits on top.
+  sensitivity: 0.0012,
   minPitch: (-58 * Math.PI) / 180,
   maxPitch: (66 * Math.PI) / 180,
 
   followDamp: 20,
+  // Time constant ~0.11 s: a 0.3 m step spreads over about seven frames at
+  // 60 Hz. The cap keeps a fall from the 3 m deck in frame.
+  verticalFollowDamp: 9,
+  maxVerticalLag: 0.45,
   reboundDamp: 6,
   collisionRadius: 0.22,
   collisionPadding: 0.1,

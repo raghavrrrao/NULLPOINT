@@ -104,6 +104,16 @@ export class ByteWriter {
   }
 
   /** The written bytes. A copy, so later writes cannot mutate a sent frame. */
+  /** A fixed-length byte field. Exactly `length` bytes, or the frame would be misread. */
+  raw(value: Uint8Array, length: number): void {
+    if (value.byteLength !== length) {
+      throw new RangeError(`byte field of ${value.byteLength} bytes, expected ${length}`);
+    }
+    this.reserve(length);
+    this.bytes.set(value, this.offset);
+    this.offset += length;
+  }
+
   finish(): Uint8Array {
     return this.bytes.slice(0, this.offset);
   }
@@ -187,6 +197,14 @@ export class ByteReader {
     this.offset += length;
     // `fatal: true` — invalid UTF-8 must be a protocol error, not U+FFFD.
     return decoder.decode(slice);
+  }
+
+  /** A fixed-length byte field, copied so the message never aliases the frame. */
+  raw(length: number): Uint8Array {
+    this.need(length);
+    const copy = this.bytes.slice(this.offset, this.offset + length);
+    this.offset += length;
+    return copy;
   }
 
   get consumed(): number {
