@@ -17,6 +17,7 @@ import {
   ServerMessageType,
   StateFlag,
   WELCOME_FLAG_RESUMED,
+  WeaponStateCode,
   checkClientFrameLength,
   closeCodeFor,
   decodeClientMessage,
@@ -33,6 +34,7 @@ import {
 import { SIM_HZ } from "../../packages/shared/src/constants/sim.ts";
 import type {
   ClientMessage,
+  SelfState,
   ServerMessage,
 } from "../../packages/shared/src/protocol/messages.ts";
 
@@ -73,16 +75,17 @@ function expectClientReject(bytes: Uint8Array, reason: ReasonCode, note: string)
 
 describe("protocol constants", () => {
   it("matches the documented version and rates", () => {
-    // v3 (Phase 4): session resumption tokens, NETWORK_PROTOCOL.md §10.
-    assert.equal(PROTOCOL_VERSION, 3);
+    // v4 (Phase 5): combat — NETWORK_PROTOCOL.md §10.
+    assert.equal(PROTOCOL_VERSION, 4);
     assert.equal(SIM_HZ, 60);
     assert.equal(SNAPSHOT_HZ, 20);
     assert.equal(MAX_FRAME_BYTES, 8192);
   });
 
-  it("allocates Walk to bit 9 and reserves bits 10–15 (v2)", () => {
+  it("allocates Walk to bit 9 (v2) and Reload to bit 10, and reserves bits 11–15 (v4)", () => {
     assert.equal(Button.Walk, 1 << 9);
-    assert.equal(BUTTON_RESERVED_MASK, 0xfc00);
+    assert.equal(Button.Reload, 1 << 10);
+    assert.equal(BUTTON_RESERVED_MASK, 0xf800);
     for (const bit of Object.values(Button)) assert.equal(bit & BUTTON_RESERVED_MASK, 0, `bit ${bit} is reserved`);
   });
 
@@ -638,6 +641,16 @@ describe("S_REJECT", () => {
 });
 
 describe("S_SNAPSHOT", () => {
+  /** A fresh rifle: the self block every v4 snapshot carries (§5.3). */
+  const self: SelfState = {
+    magazine: 30,
+    reserve: 120,
+    weaponState: WeaponStateCode.Idle,
+    cooldown: 0,
+    reloadRemaining: 0,
+    shotCounter: 0,
+    respawnMs: 0,
+  };
   const full = {
     type: ServerMessageType.Snapshot,
     tick: 1234,
@@ -645,6 +658,7 @@ describe("S_SNAPSHOT", () => {
     ackInputSequence: 99,
     flags: SNAPSHOT_FLAG_FULL,
     baselineTick: 0,
+    self,
     entities: [
       {
         playerId: 1,
@@ -654,6 +668,7 @@ describe("S_SNAPSHOT", () => {
         yaw: 1.25,
         pitch: -0.5,
         stateFlags: StateFlag.Grounded | StateFlag.Sprinting,
+        health: 80,
       },
     ],
   } as const;
@@ -673,6 +688,8 @@ describe("S_SNAPSHOT", () => {
     assert.deepEqual(entity.position, { x: 1.5, y: 0.25, z: -3.75 });
     assert.deepEqual(entity.velocity, { x: -2, y: 0, z: 4 });
     assert.equal(entity.stateFlags, StateFlag.Grounded | StateFlag.Sprinting);
+    assert.equal(entity.health, 80);
+    assert.deepEqual(decoded.self, self);
     assert.ok(Math.abs((entity.yaw ?? 0) - 1.25) < YAW_QUANTISATION_ERROR + 1e-9);
     assert.ok(Math.abs((entity.pitch ?? 0) - -0.5) < PITCH_QUANTISATION_ERROR + 1e-9);
   });
@@ -717,6 +734,7 @@ describe("S_SNAPSHOT", () => {
       ackInputSequence: 3,
       flags: SNAPSHOT_FLAG_FULL,
       baselineTick: 0,
+      self,
       entities: [{ playerId: 4, fieldMask: EntityField.StateFlags, stateFlags: StateFlag.Grounded }],
     });
     assert.deepEqual(
@@ -728,14 +746,18 @@ describe("S_SNAPSHOT", () => {
         0x03, 0x00, 0x00, 0x00, // ackInputSequence
         0x01, // flags = FULL
         0x00, 0x00, 0x00, 0x00, // baselineTick
+        // self (v4): magazine 30, reserve 120, idle, both clocks 0, no shots, alive.
+        0x1e, 0x78, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x01, // entityCount
         0x04, 0x00, // playerId u16 LE
         0x10, 0x00, // fieldMask u16 LE = StateFlags (bit 4)
         0x01, // stateFlags = Grounded
       ],
     );
-    // Header is 19 bytes before the first entity, per the offset table.
-    assert.equal(bytes.length, 19 + 2 + 2 + 1);
+    // Header is 37 bytes before the first entity, per the offset table (v4).
+    assert.equal(bytes.length, 37 + 2 + 2 + 1);
   });
 
   it("rejects a reserved snapshot flag bit", () => {

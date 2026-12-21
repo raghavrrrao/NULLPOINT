@@ -76,13 +76,14 @@ NULLPOINT/
 │   │       ├── entities/     Local view models of replicated entities
 │   │       ├── ui/           HUD, menus, DOM overlay
 │   │       ├── audio/        Web Audio playback (Phase 9)
-│   │       └── debug/        Netgraph, hitbox overlay, dev-only panels
+│   │       └── debug/        Frame meter, dev-only panels (the Shift+F3 hit volumes are render/HitboxView.ts)
 │   │
 │   └── server/               Node.js authoritative server
 │       └── src/
 │           ├── net/          HTTP + ws server, sessions, validation, /health
 │           ├── sim/          Rapier world, clock, fixed-tick loop, server player
-│           ├── rooms/        Room container, player registry
+│           ├── rooms/        Room container, player registry, spawning, snapshots
+│           ├── combat/       Weapons, health, shot resolution, death and respawn (Phase 5)
 │           ├── match/        Match rules, scoring, respawn (Phase 6)
 │           ├── persistence/  Firebase Admin, stat writes (Phase 7)
 │           └── config/       Env parsing, runtime configuration
@@ -357,7 +358,9 @@ Three.js except the last two:
   estimate minus a delay of one snapshot interval plus three times the measured
   arrival jitter, clamped to 100–250 ms. Playback time slews by at most ±10 %
   to follow the estimate, snaps if it is over 250 ms off, and never runs
-  backwards. Past the newest snapshot a pose is extrapolated for at most
+  backwards — so it starts only with a connection's first snapshot: begun from
+  the page's own clock, a page older than the server would be held that far
+  ahead. Past the newest snapshot a pose is extrapolated for at most
   100 ms — horizontally only while grounded — then held; a jump of more than
   4 m between snapshots (a respawn) is never blended across.
 - **Diagnostics.** F4 opens the netgraph: RTT and jitter, snapshot rate,
@@ -567,6 +570,38 @@ directly, in the same call that moves its mesh. Issuing
 behind at its spawn until the next fixed step, and a plate that cannot be hit
 where it is drawn is worse than a stationary one.
 
+**All of this is the single-player sandbox.** Networked play has no targets, no
+bots, and no client-side damage at all (§4.8).
+
+### 4.8 Networked combat (Phase 5)
+
+The client decides nothing. It predicts its own weapon so the rifle feels
+immediate, draws what it predicts, and reports what the server needs and
+cannot know. Everything else comes from the server.
+
+| Module | Job |
+| ------ | ---- |
+| `net/WeaponPrediction` | Steps the shared weapon (`stepWeaponCommand`) once per command, from the command's buttons, exactly as the server does. Each snapshot's self block is the server's weapon as of `ack`; the prediction adopts it and replays the commands since. Each command is kept with the buttons of the one before it, which its presses are edges from, so a replay needs nothing from the acknowledged command — a snapshot can acknowledge `0`, or the same command twice. A replayed shot is not drawn again. |
+| `core/NetworkCombat` | For each predicted shot: the shared `resolveShot` against the map and the remote players as drawn, **only for the tracer**, and a `C_SHOT` with the camera offset (clamped, in millimetres) and the playback time. For each `S_COMBAT` event: hit markers from `HIT` alone, the health HUD and damage arcs from `DAMAGED`, the death screen from `DEATH`. Other players' shots wait until the playback time reaches them, so a flash comes from where the shooter is drawn. |
+| `net/SessionQueue` | Holds events for the game loop. A background tab keeps receiving: the local state keeps only its newest copy, even with combat events between, and combat events are capped at 256, oldest dropped. They are cosmetic, since the state they announce comes in snapshots too. |
+| `ui/HealthHud`, `ui/DamageIndicator`, `ui/DeathOverlay` | DOM, updated only when a value changes. Health is shown, never predicted. |
+| `entities/RemotePlayer` | The same rifle, socket and arm IK as the local player; aim and reload stances from `stateFlags`; a toppled pose while health is 0. Both are procedural, interim until there are clips. |
+
+- **Order on the wire.** `NetworkSession.flush` sends a tick's shot reports
+  ahead of the `C_INPUT` carrying their command, so the server holds the
+  report when the command fires it (`NETWORK_PROTOCOL.md` §4.5). Reports never
+  outlive their connection.
+- **Dead.** While the self block says dead, the motor simulation runs every
+  command with its buttons released (`releasedCommand`), live and in replay,
+  as the server applies them, so prediction stays confirmed while dead. Combat
+  corrects a moving player at most twice: once when told of a death that came
+  between snapshots, since the commands sent since were predicted live, and
+  once at the respawn, a server-side move.
+- **The local weapon's presentation.** `WeaponSystem` is handed the
+  prediction's runtime, so the ammunition HUD shows it. In networked play it
+  only presents shots: flash, kick, recoil, sound and tracer. Its raycast
+  against `Damageable`s never runs.
+
 ---
 
 ## 5. Server architecture
@@ -719,19 +754,62 @@ anyone without an identity has to be asked for.
 The client is never asked "did you hit?" or "where are you?" — it is asked
 "what did you press?".
 
-### 5.5 Lag compensation (Phase 5)
+### 5.5 Combat and lag compensation (Phase 5)
 
-The server retains a ring buffer of recent world states (~1 second).
-When resolving a shot from player *P*:
+`combat/CombatSystem` holds each player's health, weapon, respawn timer and
+pending shot reports. `Room` drives it through a narrow seam:
+- `onCommand` after each applied command steps that player's weapon from the
+  command's buttons and queues whatever it fired;
+- `resolveTick` at the end of the tick respawns whoever is due, then resolves
+  the tick's shots (`ShotResolver`) and applies their damage.
 
-1. Compute *P*'s view time: `serverNow - (P.rtt / 2) - P.interpolationDelay`.
-2. Clamp that rewind to a maximum (a cheat and fairness bound).
-3. Rewind the relevant hitboxes to that time.
-4. Perform the raycast or shape-cast against rewound colliders.
-5. Restore the present state.
+All of a tick's shots are resolved before any damage lands, so two players can
+trade kills.
 
-The shooter's perspective is honoured within the clamp; beyond it, the present
-wins. Weapon behaviour that this depends on is **OPEN (Q4, Q5)**.
+- **What a shot is decided from.** Everything is the server's except the
+  shooter's camera offset. That offset is reported in `C_SHOT`, limited to
+  6 m, and pulled in front of any wall between the pivot and it. A shot with no
+  report uses a nominal camera and the present.
+- **Two rays.** The crosshair ray finds the aim point. The ray from the
+  nominal muzzle toward that point, with seeded spread, is the one that hits.
+  So a player whose camera alone clears cover cannot shoot over it.
+- **Rewind.** `SnapshotHistory` keeps every snapshot's states with its server
+  time, plus the present. A shot's targets are taken at the reported
+  `viewTimeMs`, clamped to the last 300 ms (`MAX_REWIND_MS`), interpolated as
+  the shooter's client drew them, and never blended across a teleport. Within
+  the clamp the shooter's view is honoured; beyond it the oldest allowed time
+  wins.
+- **How far the rewind reaches.** A shot needs a rewind of the shooter's whole
+  round trip, plus the interpolation delay (100 ms, rising to 250 ms with
+  jitter, §4.3), plus up to a frame and the room's queue. The 300 ms window
+  therefore covers a round trip of roughly 150–180 ms at the default delay,
+  and less on a jittery link. Past that, a moving target is resolved ahead of
+  where the shooter saw it, by its speed times the excess, and the shooter
+  must lead it by that much.
+- **Hitboxes.** A vertical body capsule over the feet and a head sphere ahead
+  of them along the body's facing, both lowered when crouched, intersected
+  analytically in `shared/combat/hitbox.ts`. They are never in Rapier (§6).
+  Their sizes are measured on the drawn model (`PROJECT.md` A-16). The rewind
+  blends the facing as the client's interpolator does, the short way round,
+  so the head is where the shooter saw it. Running and sprinting lower and
+  advance the head (`HitboxGait`); the gait is read from the speed travelled
+  between the two recorded states the rewind blends (`travelSpeed`), which the
+  client's `EntityInterpolator` computes identically for the remote it draws.
+  Shift+F3, in development builds only, draws every hittable player's volumes
+  over the scene (`render/HitboxView.ts`) through the same `headCentre` and
+  `bodyCapsuleTop` the server tests against. It is not in production because
+  it draws through walls.
+- **Death.** At 0 HP a player's commands are still applied and acknowledged,
+  but with every button released, and their weapon does not run. Three
+  seconds later they respawn with full health and ammunition at the free
+  spawn furthest from everyone else (`rooms/spawnPlacement.ts` `safestFirst`,
+  `PROJECT.md` A-13). Every client, the victim's own included, draws the dead
+  character toppled with the rifle lowered (`character/deathPose.ts`); the
+  victim's camera stays where it was. `ServerPlayer.respawnAt` places them as a
+  join does — standing on nothing, so the spawner lands them — and syncs the
+  capsule's collider at once: the respawn comes after the tick's sync, and
+  the controller solves from the collider, which would otherwise still lie at
+  the corpse, in the corpse's shape.
 
 ### 5.6 Snapshots
 
@@ -759,7 +837,7 @@ wins. Weapon behaviour that this depends on is **OPEN (Q4, Q5)**.
 | Character | Kinematic character controller, not a dynamic rigid body. Shooter movement needs authored feel, not emergent physics. |
 | Collision shape | Capsule for players. |
 | World geometry | Static colliders built from level collision meshes, authored separately from render meshes. |
-| Hitboxes | Separate, coarser collider set used only for shot resolution and only on the server. It cannot be the movement world's broad phase, which holds no players (Phase 5). |
+| Hitboxes | Not Rapier colliders at all: analytic spheres and capsules in `shared/combat/hitbox.ts` (§5.5), so movement parity is untouched. Walls are found by `ServerWorld.castStaticRay`, which excludes every kinematic capsule. |
 | Units | Metres, kilograms, seconds, radians. Y-up, right-handed — identical to Three.js. |
 
 Render meshes and collision meshes are separate assets. The renderer never
@@ -968,6 +1046,12 @@ Four layers, each with a distinct job.
   older `netloop` integration tests still pace input with short sleeps; new
   integration tests drive a `ManualClock` and wait on events.
 - **A bug fix begins with a failing test** that reproduces it.
+- **Development surfaces stay out of a player's build.** The automation hook
+  `window.__NULLPOINT__`, the F3 debug HUD and the Shift+F3 hit volumes are
+  all behind `import.meta.env.DEV`, which Vite makes statically false in a
+  production build. The browser suites run against the development server, so
+  this is checked by inspecting the built bundle (Phase 5, 2026-12-22); the
+  full suite against a production build is a Phase 10 criterion.
 - Determinism check: the same input sequence through `shared/sim` produces
   identical state on client and server builds — exactly, not within a
   tolerance (`simParity.test.ts`, §4.5).

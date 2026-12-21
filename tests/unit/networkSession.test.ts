@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  Button,
   ClientMessageType,
+  CombatEventKind,
   PING_INTERVAL_MS,
   PROTOCOL_VERSION,
   RESUME_TOKEN_BYTES,
@@ -15,10 +17,15 @@ import {
   WELCOME_FLAG_RESUMED,
   closeCodeFor,
   decodeClientMessage,
+  WeaponStateCode,
+  IMPLEMENTED_ENTITY_FIELDS,
   type ClientMessage,
+  type CombatEvent,
   type PlayerSnapshotState,
+  type SelfState,
   type ServerMessage,
 } from "../../packages/shared/src/index.ts";
+import { MAX_QUEUED_COMBAT_EVENTS } from "../../packages/client/src/net/SessionQueue.ts";
 import { NetworkSession, type NetworkListener, type ResumeTokenStore } from "../../packages/client/src/net/NetworkSession.ts";
 import { parseToken, storedResumeToken, type TokenStorage } from "../../packages/client/src/net/resumeTokenStore.ts";
 import { FakeSocket } from "../fixtures/fakeSocket.ts";
@@ -61,15 +68,25 @@ function snapshot(tick: number, playerId: number, ack: number, x: number): Serve
     ackInputSequence: ack,
     flags: SNAPSHOT_FLAG_FULL,
     baselineTick: 0,
+    self: {
+      magazine: 30,
+      reserve: 120,
+      weaponState: WeaponStateCode.Idle,
+      cooldown: 0,
+      reloadRemaining: 0,
+      shotCounter: 0,
+      respawnMs: 0,
+    },
     entities: [
       {
         playerId,
-        fieldMask: 0x1f,
+        fieldMask: IMPLEMENTED_ENTITY_FIELDS,
         position: { x, y: 0, z: 0 },
         velocity: { x: 0, y: 0, z: 0 },
         yaw: 0,
         pitch: 0,
         stateFlags: StateFlag.Grounded,
+        health: 100,
       },
     ],
   };
@@ -133,6 +150,152 @@ function helloOf(socket: FakeSocket | undefined): ClientMessage & { type: typeof
 }
 
 const pings = (socket: FakeSocket | undefined): number => sent(socket).filter((m) => m.type === ClientMessageType.Ping).length;
+
+function shotEvent(serverTimeMs: number): ServerMessage {
+  return {
+    type: ServerMessageType.Combat,
+    event: { kind: CombatEventKind.Shot, shooterId: 9, serverTimeMs, end: { x: 1, y: 1, z: -5 }, outcome: 1 },
+  };
+}
+
+function report(sequence: number): ClientMessage {
+  return { type: ClientMessageType.Shot, sequence, shotIndex: 0, viewTimeMs: 1234, cameraOffset: { x: 0.5, y: 0.25, z: 3 } };
+}
+
+/** Records what the game would be told, in order. */
+function recorder(): { listener: NetworkListener; heard: string[]; selves: SelfState[]; combat: CombatEvent[] } {
+  const heard: string[] = [];
+  const selves: SelfState[] = [];
+  const combat: CombatEvent[] = [];
+  return {
+    heard,
+    selves,
+    combat,
+    listener: {
+      onSessionStart: (id: number) => heard.push(`start:${id}`),
+      onSessionEnd: () => heard.push("end"),
+      onPlayerJoin: (id: number) => heard.push(`join:${id}`),
+      onPlayerLeave: (id: number) => heard.push(`leave:${id}`),
+      onLocalState: (ack: number, _state: PlayerSnapshotState, self: SelfState) => {
+        heard.push(`local:${ack}`);
+        selves.push(self);
+      },
+      onCombat: (event: CombatEvent) => {
+        heard.push(`combat:${event.kind}`);
+        combat.push(event);
+      },
+    },
+  };
+}
+
+describe("NetworkSession: combat (v4)", () => {
+  it("sends a shot report ahead of the input that carries its command", () => {
+    const { session, sockets } = rig();
+    void session.start();
+    sockets[0]?.open();
+    sockets[0]?.deliver(welcome(4, TOKEN_A));
+    const command = session.nextCommand(Button.Fire, 0, 0);
+    const shot = report(command.sequence);
+    if (shot.type !== ClientMessageType.Shot) throw new Error("not a shot");
+    session.reportShot(shot);
+    session.flush();
+    const types = sent(sockets[0]).map((message) => message.type);
+    const shotAt = types.indexOf(ClientMessageType.Shot);
+    const inputAt = types.indexOf(ClientMessageType.Input);
+    assert.ok(shotAt >= 0 && inputAt > shotAt, `order ${types.join(",")}`);
+    assert.deepEqual(sent(sockets[0])[shotAt], shot);
+    assert.equal(session.diagnostics().shotsReported, 1);
+
+    // Sent once: the next flush has nothing new to say about it.
+    session.nextCommand(0, 0, 0);
+    session.flush();
+    assert.equal(sent(sockets[0]).filter((message) => message.type === ClientMessageType.Shot).length, 1);
+  });
+
+  it("never carries a report over to another connection", () => {
+    const { session, sockets, timers } = rig();
+    void session.start();
+    sockets[0]?.open();
+    const early = report(1);
+    if (early.type !== ClientMessageType.Shot) throw new Error("not a shot");
+    // Before the welcome there is nobody to report to.
+    session.reportShot(early);
+    sockets[0]?.deliver(welcome(4, TOKEN_A));
+    session.nextCommand(Button.Fire, 0, 0);
+    session.flush();
+    assert.equal(sent(sockets[0]).filter((message) => message.type === ClientMessageType.Shot).length, 0);
+
+    // Held for a flush that never came on this connection.
+    session.reportShot(early);
+    sockets[0]?.serverCloses(1006);
+    timers.advance(RETRY_MS);
+    sockets[1]?.open();
+    sockets[1]?.deliver(welcome(4, TOKEN_B, WELCOME_FLAG_RESUMED));
+    session.nextCommand(Button.Fire, 0, 0);
+    session.flush();
+    assert.equal(sent(sockets[1]).filter((message) => message.type === ClientMessageType.Shot).length, 0);
+  });
+
+  it("hands over combat events in arrival order, and the self block with the local state", () => {
+    const { session, sockets } = rig();
+    const { listener, heard, selves, combat } = recorder();
+    session.setListener(listener);
+    void session.start();
+    sockets[0]?.open();
+    sockets[0]?.deliver(welcome(4, TOKEN_A));
+    sockets[0]?.deliver({
+      type: ServerMessageType.Combat,
+      event: { kind: CombatEventKind.Hit, victimId: 7, damage: 50, zone: 2, killed: false },
+    });
+    const dead = snapshot(3, 4, 2, 0);
+    if (dead.type !== ServerMessageType.Snapshot) throw new Error("not a snapshot");
+    sockets[0]?.deliver({ ...dead, self: { ...dead.self, respawnMs: 2500, magazine: 12 } });
+    session.pump();
+    assert.deepEqual(heard, ["start:4", `combat:${CombatEventKind.Hit}`, "local:2"]);
+    assert.deepEqual(combat[0], { kind: CombatEventKind.Hit, victimId: 7, damage: 50, zone: 2, killed: false });
+    assert.equal(selves[0]?.respawnMs, 2500);
+    assert.equal(selves[0]?.magazine, 12);
+  });
+
+  it("keeps only the newest local state while its loop is paused, combat or no combat", () => {
+    const { session, sockets } = rig();
+    const { listener, heard } = recorder();
+    session.setListener(listener);
+    void session.start();
+    sockets[0]?.open();
+    sockets[0]?.deliver(welcome(4, TOKEN_A));
+    // A fight seen from a background tab: shots between every snapshot.
+    for (let tick = 1; tick <= 400; tick++) {
+      sockets[0]?.deliver(shotEvent(tick * SNAPSHOT_MS));
+      sockets[0]?.deliver(snapshot(tick, 4, tick, tick / 100));
+    }
+    session.pump();
+    assert.deepEqual(
+      heard.filter((entry) => entry.startsWith("local")),
+      ["local:400"],
+    );
+    const shots = heard.filter((entry) => entry.startsWith("combat")).length;
+    assert.equal(shots, MAX_QUEUED_COMBAT_EVENTS);
+    assert.equal(session.diagnostics().droppedCombatEvents, 400 - MAX_QUEUED_COMBAT_EVENTS);
+    // The newest are the ones kept, and the local state comes after them.
+    assert.equal(heard.at(-1), "local:400");
+  });
+
+  it("counts its held events right through a drain with no listener", () => {
+    const { session, sockets } = rig();
+    void session.start();
+    sockets[0]?.open();
+    sockets[0]?.deliver(welcome(4, TOKEN_A));
+    for (let i = 0; i < 300; i++) sockets[0]?.deliver(shotEvent(i));
+    session.pump();
+    const { listener, combat } = recorder();
+    session.setListener(listener);
+    for (let i = 0; i < MAX_QUEUED_COMBAT_EVENTS; i++) sockets[0]?.deliver(shotEvent(1000 + i));
+    session.pump();
+    assert.equal(combat.length, MAX_QUEUED_COMBAT_EVENTS, "a full queue, none of it dropped");
+    assert.equal(session.diagnostics().droppedCombatEvents, 300 - MAX_QUEUED_COMBAT_EVENTS);
+  });
+});
 
 describe("NetworkSession: resuming its player", () => {
   it("asks for nothing on its first connection, and for its player on the next", () => {
@@ -246,6 +409,7 @@ describe("NetworkSession: a page the browser has put in the background", () => {
       onPlayerJoin: () => undefined,
       onPlayerLeave: () => undefined,
       onLocalState: (ack: number, state: PlayerSnapshotState) => local.push({ ack, x: state.position.x }),
+      onCombat: () => undefined,
     };
     session.setListener(listener);
     void session.start();

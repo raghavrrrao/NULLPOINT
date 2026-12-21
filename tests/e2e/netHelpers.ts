@@ -1,6 +1,6 @@
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
-import { MAP01_GAMEPLAY } from "../../packages/shared/src/index.ts";
+import { MAP01_GAMEPLAY, type GameplayMap } from "../../packages/shared/src/index.ts";
 import { NetworkSession } from "../../packages/client/src/net/NetworkSession.ts";
 import { GameServer } from "../../packages/server/src/net/gameServer.ts";
 import { ServerWorld, initPhysics } from "../../packages/server/src/sim/world.ts";
@@ -49,13 +49,53 @@ export interface NetInspect {
     name: string;
     visible: boolean;
     position: { x: number; y: number; z: number };
+    /** The body's facing as drawn, radians. */
+    yaw: number;
     mode: string;
     movementState: string;
     hasModel: boolean;
     clip: string;
     /** Upper arms' angles from straight down, degrees: ~90 in a T-pose. */
     arms: { left: number; right: number } | null;
+    health: number;
+    dead: boolean;
+    aiming: boolean;
+    reloading: boolean;
+    hasRifle: boolean;
+    /** That player's shots this page has drawn. */
+    shotsShown: number;
   }>;
+  /** `NetworkCombat.inspect()` (Phase 5). */
+  combat: CombatInspect;
+}
+
+export interface CombatInspect {
+  dead: boolean;
+  health: number;
+  weapon: { magazine: number; reserve: number; state: string; shotsFired: number };
+  weaponPrediction: { confirmed: number; corrected: number; replayed: number };
+  hits: number;
+  kills: number;
+  headshots: number;
+  damageDealt: number;
+  damaged: number;
+  damageTaken: number;
+  deaths: number;
+  respawns: number;
+  remoteShots: number;
+  staleShots: number;
+  hitMarkers: number;
+  killMarkers: number;
+  headshotMarkers: number;
+  damageArcs: number;
+  /** Newest damage arc, radians: 0 ahead, π/2 to the right. */
+  damageAngle: number;
+  deathVisible: boolean;
+  deathText: string;
+  pendingRemoteShots: number;
+  lastHit: { victimId: number; damage: number; zone: number; killed: boolean } | null;
+  lastDamaged: { attackerId: number; damage: number; health: number } | null;
+  lastDeath: { victimId: number; killerId: number; headshot: boolean; respawnMs: number } | null;
 }
 
 type NetSnapshot = GameSnapshot & { net: NetInspect | null };
@@ -84,9 +124,9 @@ export class LocalServer {
     this.port = port;
   }
 
-  static async start(port = 0): Promise<LocalServer> {
+  static async start(port = 0, map: GameplayMap = MAP01_GAMEPLAY): Promise<LocalServer> {
     await initPhysics();
-    const world = new ServerWorld(MAP01_GAMEPLAY);
+    const world = new ServerWorld(map);
     const server = new GameServer(world, { port, devAuth: true });
     const bound = await server.ready();
     server.start();
@@ -134,11 +174,12 @@ export interface JoinedPage {
  * a software renderer's frame grows with them: two pages at 960 × 540 drew a
  * frame in a median 250 ms on a loaded machine, at 480 × 270 in 117 ms.
  */
-export async function openPage(browser: Browser, name: string, serverUrl: string): Promise<JoinedPage> {
+export async function openPage(browser: Browser, name: string, serverUrl: string, map?: string): Promise<JoinedPage> {
   const context = await browser.newContext({ viewport: { width: 480, height: 270 } });
   const page = await context.newPage();
   const console = new ConsoleWatcher(page);
-  await page.goto(`/?server=${encodeURIComponent(serverUrl)}&name=${encodeURIComponent(name)}`);
+  const mapParam = map === undefined ? "" : `&map=${encodeURIComponent(map)}`;
+  await page.goto(`/?server=${encodeURIComponent(serverUrl)}&name=${encodeURIComponent(name)}${mapParam}`);
   return { context, page, console };
 }
 
@@ -162,8 +203,8 @@ export async function untilRunning(page: Page): Promise<void> {
  * loading, building the map, and a retry if a stall outlasted the handshake —
  * which has taken over 40 s. It is a ceiling, not a duration the test assumes.
  */
-export async function joinGame(browser: Browser, name: string, serverUrl: string): Promise<JoinedPage> {
-  const joined = await openPage(browser, name, serverUrl);
+export async function joinGame(browser: Browser, name: string, serverUrl: string, map?: string): Promise<JoinedPage> {
+  const joined = await openPage(browser, name, serverUrl, map);
   await joined.page.waitForFunction(
     () =>
       (window as unknown as { __NULLPOINT__?: { inspect(): { net: { spawned: boolean } | null } } }).__NULLPOINT__?.inspect()

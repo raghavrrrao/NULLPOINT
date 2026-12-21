@@ -119,9 +119,16 @@ export class NetClock {
 
   /**
    * The server time remote players should be drawn at, ms. Call once per frame.
+   *
+   * Before the first snapshot nothing is known of the server's clock, and the
+   * value is the local estimate only. The playback clock starts with the first
+   * snapshot: started earlier, it would begin at the local time — a page open
+   * longer than the server has been up would then be stuck that far ahead,
+   * since playback never runs backwards.
    */
   playbackTime(nowMs: number): number {
     const target = this.serverNow(nowMs) - this.interpolationDelayMs;
+    if (!this.synchronised) return target;
     if (!this.playbackStarted) {
       this.playbackStarted = true;
       this.playback = target;

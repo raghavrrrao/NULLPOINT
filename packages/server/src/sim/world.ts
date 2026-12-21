@@ -230,6 +230,27 @@ export class ServerWorld {
     return true;
   }
 
+  /**
+   * Distance along a ray to the first map surface within `maxDistance`, or
+   * `null`: the map's half of a shot (`StaticRaycast`). `direction` is a unit
+   * vector, so the time of impact is a distance.
+   *
+   * The map only, twice over: player capsules are never in the broad phase
+   * (see the class comment), and the query refuses kinematic bodies anyway. A
+   * player is hit through their analytic hitbox, never their movement capsule.
+   * A query reads the world and changes nothing, so it cannot touch movement.
+   */
+  castStaticRay(origin: Readonly<Vec3>, direction: Readonly<Vec3>, maxDistance: number): number | null {
+    if (!(maxDistance > 0)) return null;
+    const hit = this.world.castRay(
+      new RAPIER.Ray(origin, direction),
+      maxDistance,
+      true,
+      RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC,
+    );
+    return hit === null ? null : hit.timeOfImpact;
+  }
+
   removeCharacter(character: CharacterBody): void {
     this.world.removeCharacterController(character.controller);
     this.world.removeCollider(character.collider, false);

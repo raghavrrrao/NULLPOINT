@@ -15,6 +15,7 @@ import {
   SNAPSHOT_FLAG_FULL,
   SNAPSHOT_HEADER_BYTES,
   ServerMessageType,
+  WeaponStateCode,
   decodeClientMessage,
   decodeServerMessage,
   encodeClientMessage,
@@ -42,6 +43,7 @@ function fullEntity(playerId: number): EntityState {
     yaw: 0.5,
     pitch: -0.25,
     stateFlags: 1,
+    health: 100,
   };
 }
 
@@ -53,6 +55,15 @@ function snapshot(entities: EntityState[]): SnapshotMessage {
     ackInputSequence: 7,
     flags: SNAPSHOT_FLAG_FULL,
     baselineTick: 0,
+    self: {
+      magazine: 30,
+      reserve: 120,
+      weaponState: WeaponStateCode.Idle,
+      cooldown: 0,
+      reloadRemaining: 0,
+      shotCounter: 0,
+      respawnMs: 0,
+    },
     entities,
   };
 }
@@ -60,10 +71,11 @@ function snapshot(entities: EntityState[]): SnapshotMessage {
 const ids = (count: number): number[] => Array.from({ length: count }, (_, i) => i + 1);
 
 describe("snapshot size boundaries", () => {
-  it("derives the wire ceiling from the frame size: 247 full entities", () => {
-    assert.equal(SNAPSHOT_HEADER_BYTES, 19);
-    assert.equal(FULL_ENTITY_BYTES, 33);
-    assert.equal(MAX_FULL_SNAPSHOT_ENTITIES, 247);
+  it("derives the wire ceiling from the frame size: 233 full entities (v4)", () => {
+    // v4 added the 18-byte self block to the header and health to each entity.
+    assert.equal(SNAPSHOT_HEADER_BYTES, 37);
+    assert.equal(FULL_ENTITY_BYTES, 35);
+    assert.equal(MAX_FULL_SNAPSHOT_ENTITIES, 233);
   });
 
   it("keeps the room limit within what one snapshot can carry", () => {

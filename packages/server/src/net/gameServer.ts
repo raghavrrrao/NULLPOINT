@@ -14,6 +14,7 @@ import {
   createLogger,
 } from "@nullpoint/shared";
 
+import { deliversTo, type CombatDiagnostics } from "../combat/CombatSystem.ts";
 import { DEFAULT_ALLOWED_ORIGINS, isLoopbackHost } from "../config/index.ts";
 import { Room, type RoomDiagnostics } from "../rooms/Room.ts";
 import { monotonicClock, type Clock } from "../sim/clock.ts";
@@ -234,6 +235,11 @@ export class GameServer {
     };
   }
 
+  /** In-process only: never on `/health`, which says nothing about players. */
+  get combatDiagnostics(): CombatDiagnostics {
+    return this.room.combatDiagnostics;
+  }
+
   /** Measured, not configured, tick rate — see `TickLoop.measuredHz`. */
   get measuredTickHz(): number {
     return this.loop.measuredHz;
@@ -448,7 +454,8 @@ export class GameServer {
       const now = this.clock.now();
       this.expireConnections(now);
       this.loop.advance(now, () => {
-        this.room.tickOnce();
+        this.room.tickOnce(this.serverTimeMs());
+        this.sendCombatEvents();
         if (this.room.shouldSnapshot()) this.broadcastSnapshot();
       });
     } catch (error) {
@@ -493,6 +500,21 @@ export class GameServer {
       } else if (now - connection.lastReceivedMs >= IDLE_TIMEOUT_MS) {
         log.warn(`player ${connection.session.id} idle timeout`);
         this.closeWith(connection.socket, ReasonCode.Timeout);
+      }
+    }
+  }
+
+  /**
+   * The tick's combat events, each to the players §5.7 sends it to, ahead of
+   * the tick's snapshot. A suspended player has no connection and is sent
+   * nothing; the snapshots they get on resuming carry their health.
+   */
+  private sendCombatEvents(): void {
+    for (const { to, event } of this.room.drainCombatEvents()) {
+      const frame = Session.frame({ type: ServerMessageType.Combat, event });
+      for (const connection of this.connections.values()) {
+        const session = connection.session;
+        if (session.identified && deliversTo(to, session.id)) this.send(connection.socket, frame);
       }
     }
   }

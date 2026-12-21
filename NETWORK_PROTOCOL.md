@@ -1,10 +1,12 @@
 # NETWORK_PROTOCOL.md — NULLPOINT
 
-**`PROTOCOL_VERSION = 3`**
+**`PROTOCOL_VERSION = 4`**
 
-> **Status:** Implemented. Handshake, ping and leave (Phase 3); input, delta
-> snapshots, join and leave, session resumption (Phase 4). The reserved ids
-> (`0x05`, `0x87`, `0x88`) and the `health` field are not.
+> **Status:** Handshake, ping and leave (Phase 3); input, delta snapshots, join
+> and leave, session resumption (Phase 4) — implemented. Combat (Phase 5, v4):
+> the `Reload` button, `C_SHOT`, the snapshot's `health` field, weapon flags and
+> self block, and `S_COMBAT` — specified here first, implemented in Phase 5.
+> The reserved ids `0x05` and `0x88` are not.
 > **This document is normative.** Code follows it. If code and document disagree,
 > the document is corrected in the same change that corrects the code.
 > Message shapes that depend on undecided design are marked **OPEN** and
@@ -27,8 +29,10 @@
    meaning, a message id, or an enum value. Changes are logged in §10.
 6. Unknown type id, bad length, or version mismatch → **clean close with a
    reason code**. Never a crash, never a partial read, never a best-effort parse.
-7. The client is the source of **intent only**. It never reports position,
-   damage, hits, kills, or score.
+7. The client is the source of **intent only**. It never reports its position,
+   damage, hits, kills, or score. The one thing it reports beyond its buttons
+   and look direction is how it was *aiming* a shot — where its camera was and
+   what time it was seeing (`C_SHOT`, v4) — and the server bounds both (§4.5).
 
 ### 1.1 Notation
 
@@ -51,6 +55,7 @@ angles **radians**, both in the Y-up right-handed frame defined in `CLAUDE.md`.
 | Pitch | `i16` | `round(clamp(pitch, −π/2, π/2) / (π/2) * 32767)` |
 | Position | `f32` per axis | No quantisation |
 | Velocity | `f32` per axis | No quantisation |
+| Camera offset (`C_SHOT`, v4) | `i16` per axis | `round(metres × 1000)` — millimetres |
 
 **Position and velocity stay `f32`** — decided in Phase 4 against measurement
 (§8): a full room costs ≈ 5 KiB/s per client, which needs no squeezing, and the
@@ -80,6 +85,7 @@ Ranges are fixed so direction is readable from the first byte.
 | `0x03` | `C_PING` | 3 | RTT probe |
 | `0x04` | `C_LEAVE` | 3 | Voluntary, graceful disconnect |
 | `0x05` | *reserved* | 6 | Match/loadout request — **OPEN (Q2, Q4)** |
+| `0x06` | `C_SHOT` | 5 | Where the shooter's camera was and what time they saw, for one shot (v4) |
 
 ### Server → Client
 
@@ -91,11 +97,13 @@ Ranges are fixed so direction is readable from the first byte.
 | `0x84` | `S_PONG` | 3 | RTT probe reply |
 | `0x85` | `S_PLAYER_JOIN` | 4 | A player entered the room |
 | `0x86` | `S_PLAYER_LEAVE` | 4 | A player left the room |
-| `0x87` | *reserved* | 5 | Combat events (hit, death) — **OPEN (Q4, Q5)** |
+| `0x87` | `S_COMBAT` | 5 | Combat events: shot, hit, damaged, death, respawn (v4) |
 | `0x88` | *reserved* | 6 | Match state (score, round, timer) — **OPEN (Q2, Q3)** |
 
 Reserved ids are allocated so that adding them later does not renumber anything.
-A reserved id received in v1 is treated as unknown → disconnect.
+A reserved id received is treated as unknown → disconnect. `C_SHOT` took the
+next free client id, `0x06`, leaving `0x05` reserved for the match request it
+was set aside for.
 
 ---
 
@@ -120,7 +128,9 @@ client                                            server
   │  S_PLAYER_JOIN × every player, newcomer included │
   │◄─────────────────────────────────────────────────┤
   │                                                  │
+  │  C_SHOT (one per predicted shot, before its input)►│
   │  C_INPUT  (≤ INPUT_HZ = 60)    ──────────────────►│
+  │  S_COMBAT (as combat happens)  ◄──────────────────│
   │  S_SNAPSHOT (SNAPSHOT_HZ = 20) ◄──────────────────│
   │  C_PING / S_PONG               ◄─────────────────►│
   │                                                  │
@@ -212,9 +222,14 @@ the player, never anything the client reports.
   - stays in the world as the server last simulated them;
   - is simulated with no input, so they stand where they stopped;
   - still counts towards `MAX_PLAYERS_PER_ROOM`;
-  - is not announced: nobody is sent an `S_PLAYER_LEAVE`.
+  - is not announced: nobody is sent an `S_PLAYER_LEAVE`;
+  - keeps their health, ammunition and weapon state (v4), and **can still be
+    shot**, killed and respawned (`PROJECT.md` A-9). Their weapon does not run
+    while they send nothing, so a reload in progress waits for them.
 
-  Anything queued on the old connection is discarded.
+  Anything queued on the old connection is discarded — its commands and its
+  shot reports alike — so nothing is ever replayed: no shot fires twice and no
+  round is spent twice.
 - **Removal at once.** Every other ending removes the player and sends
   `S_PLAYER_LEAVE`:
   - `C_LEAVE`;
@@ -238,6 +253,8 @@ the player, never anything the client reports.
   - its first snapshot is `FULL`;
   - its `C_INPUT` sequences are its own (§4.2), and `ackInputSequence` is 0
     until its first command;
+  - its first command is read as if it followed one with no buttons held, so a
+    trigger still held on the new connection is a fresh press (§4.2.2);
   - the player is held until that first command arrives.
 
   The resumer is sent `S_PLAYER_JOIN` for everyone, itself included, in §3's
@@ -353,13 +370,48 @@ the server's own tick and the measured RTT — a client cannot claim when it act
 | 4 | Jump |
 | 5 | Crouch |
 | 6 | Sprint |
-| 7 | Fire (**reserved until Phase 5** — carried, not acted on) |
-| 8 | Aim — acted on by movement since v2: the character turns to the aim and slows. Its combat meaning is Phase 5's |
+| 7 | Fire — held while the trigger is down. Fires the weapon from v4 (§4.2.2) |
+| 8 | Aim — acted on by movement since v2: the character turns to the aim and slows. From v4 it also narrows the weapon's spread |
 | 9 | Walk — the walk modifier (v2; movement modes confirmed by Q9) |
-| 10–15 | Reserved — **must be zero**. Non-zero → disconnect |
+| 10 | Reload — held while the reload key is down (v4, §4.2.2) |
+| 11–15 | Reserved — **must be zero**. Non-zero → disconnect |
 
 > **OPEN (Q9):** additional movement abilities (dash, slide, mantle) would each
 > claim a bit here and bump `PROTOCOL_VERSION`.
+
+#### 4.2.2 The weapon (v4)
+
+The server runs every player's weapon — fire rate, magazine, reserve, reload —
+with the shared rules (`stepWeapon`), **once per command it applies, after that
+command's movement**, with `SIM_DT`. A command is the only thing that advances
+a weapon: a held or idle tick (above) does not. The client predicts its own
+weapon by running the same rules on the same commands, exactly as it predicts
+movement, and is corrected from the snapshot's self block (§5.3).
+
+- **Held, never pulsed.** Fire and Reload are held bits. The server derives a
+  *press* — what starts a reload, or a semi-automatic shot — from a bit that is
+  set in a command and clear in the one applied before it. A held bit
+  survives a lost message, because the next one carries it too; a one-tick
+  pulse would not.
+- **Shots are the server's.** A shot exists only when the server's own weapon
+  fires on a command it applies, and each command is applied once. A client
+  cannot add a shot, spend a round, or skip a reload.
+- **Dead players.** A dead player's commands are still applied and
+  acknowledged, with every button treated as released; only the look
+  direction is taken.
+  Their weapon does not run.
+- **Respawn** refills the magazine and the reserve, and clears any reload.
+- **Predicting presses.** Because a press is an edge from the command applied
+  before, a client replaying from the self block needs the buttons of the
+  command before each one it replays. The acknowledged command's own buttons
+  may be unavailable to it: a snapshot acknowledges `0` before the first
+  command, and names the same command again when the server applied none in
+  between. A client therefore keeps, with every command it has sent, the
+  buttons of the command it sent before it.
+
+There is still no client timestamp on a command. The one time a client reports
+is the playback time it was drawing when it fired (`C_SHOT`), and the server
+bounds what that can buy (§4.5).
 
 ### 4.3 `C_PING` (`0x03`)
 
@@ -379,6 +431,56 @@ only by the client to compute its own RTT.
 
 Size 1 byte exactly. The server removes the player at once — no suspension
 (§3.1) — and closes with code `1000`.
+
+### 4.5 `C_SHOT` (`0x06`, v4)
+
+What the server cannot know about one shot: where the shooter's camera was,
+and what moment of the world they were looking at. The camera collides and
+smooths on the client only, and other players are drawn there in the past
+(`ARCHITECTURE.md` §4.4, §5.5). **It reports nothing about the outcome** — no target,
+no hit, no damage. The server decides whether there was a shot at all, and what
+it hit (§1, rule 7).
+
+| Offset | Type | Field | Notes |
+| ------ | ---- | ----- | ----- |
+| 0 | `u8` | `type` = `0x06` | |
+| 1 | `u32` | `sequence` | The `InputCommand` whose application fires this shot |
+| 5 | `u8` | `shotIndex` | Which shot of that command, from 0. **0–3** |
+| 6 | `u32` | `viewTimeMs` | The server time the client was drawing other players at (its playback time, §5.3), integer ms |
+| 10 | 3 × `i16` | `cameraOffset` | The camera's position minus the shooter's look pivot, **millimetres**, x then y then z. Its length must be at most **6000 mm** |
+
+Size **16** bytes exactly.
+
+The **look pivot** is the shooter's feet plus the camera pivot height
+(1.62 m standing, 1.02 m crouched), using the server's own state after the
+command `sequence`. A client computes the offset against its predicted state for
+the same command, which is the same state unless it mispredicted.
+
+**Order.** A client sends a shot's `C_SHOT` **before** the first `C_INPUT` that
+carries its command, once, and only for a shot its prediction fired on a new
+command — never for one found while replaying. The server keeps reports by
+`(sequence, shotIndex)`, at most **16** per player, the oldest dropped first.
+
+**When the command is applied**, each shot the server's weapon fires takes the
+report with its sequence and index:
+
+- **No report** — the client did not predict that shot. It is resolved with no
+  rewind, from the nominal camera position (`shared/src/combat/shot.ts`).
+- **A report with no shot** — the client predicted one that did not happen,
+  e.g. it fired after it had died. It is discarded and counted; never an
+  error. So is a report for a command already applied.
+- The camera is **pulled in at walls**: if the map lies between the pivot and
+  the reported camera, the camera is moved in front of it. A report can never
+  place the camera behind geometry.
+- `viewTimeMs` is **clamped** to the rewind window, `[now − 300 ms, now]`
+  (`MAX_REWIND_MS`), and the other players are rewound to it by interpolating
+  the server's recorded snapshots exactly as the client does. It has no domain
+  of its own: a slow link legitimately reports an old time, so it is held to
+  the window, never refused.
+
+The shot itself always leaves from the server's nominal muzzle and must reach
+its target unobstructed; the reported camera only decides where it was
+*aimed*. A camera that sees round a corner the muzzle is behind gains nothing.
 
 ---
 
@@ -437,17 +539,43 @@ The core message. Sent at `SNAPSHOT_HZ` (20).
 | 9 | `u32` | `ackInputSequence` | Last `InputCommand.sequence` applied **for this client** |
 | 13 | `u8` | `flags` | bit0 = `FULL` (baseline). Other bits reserved, zero |
 | 14 | `u32` | `baselineTick` | Tick this delta is against. `0` when `FULL` |
-| 18 | `u8` | `entityCount` | |
-| 19 | `[]` | `entities` | `entityCount` × `EntityState` |
+| 18 | 18 bytes | `self` | The recipient's own weapon and respawn state (v4), below |
+| 36 | `u8` | `entityCount` | |
+| 37 | `[]` | `entities` | `entityCount` × `EntityState` |
 
 `ackInputSequence` is what drives client reconciliation (`ARCHITECTURE.md` §4.4).
 Its contract: **the recipient's own entity in this snapshot is its state
 immediately after the command `ackInputSequence` was applied**, and after
 nothing else. A player who has not yet sent a command has `ackInputSequence`
 `0` and is held, unmoving, where they were placed on joining, so a client
-starts predicting from exactly the state it was first told about. The one
-exception is §4.2's starvation window: a player simulated without input has
-moved past their last acknowledged command, and their client will correct.
+starts predicting from exactly the state it was first told about. Two
+exceptions move a player without a command, and their client corrects once
+for each: §4.2's starvation window, and a **respawn** (v4), which places the
+player at a spawn and lands them on the floor between two commands — no
+correction if that is where they lay. A **death** (v4) moves nobody, but the
+commands after it are applied released (§4.2.2), so a client told of it after
+predicting some of those commands with their buttons corrects once more, if
+the player was moving. Combat causes no other correction. **Health** is not a
+command's result at all: it is the server's as of the snapshot's tick.
+
+**`self` (18 bytes, v4).** The recipient's own weapon after the command
+`ackInputSequence` — the same moment as their entity — so their client can
+predict ammunition and reloads exactly as it predicts movement. Never delta
+encoded: it is in every snapshot, `FULL` or not.
+
+| Offset | Type | Field | Notes |
+| ------ | ---- | ----- | ----- |
+| 0 | `u8` | `magazine` | Rounds in the magazine |
+| 1 | `u16` | `reserve` | Rounds held outside it |
+| 3 | `u8` | `weaponState` | 0 idle, 1 firing, 2 reloading, 3 empty. Others → `REASON_INVALID_FIELD` |
+| 4 | `f32` | `cooldown` | Seconds until the next shot is allowed; may be negative (carried overshoot) |
+| 8 | `f32` | `reloadRemaining` | Seconds left in a reload, `0` when not reloading |
+| 12 | `u32` | `shotCounter` | Shots the weapon has fired since the player joined. Seeds each shot's spread |
+| 16 | `u16` | `respawnMs` | Time until the server respawns this player, ms; `0` while alive |
+
+`cooldown` and `reloadRemaining` are carried at `f32` because the weapon itself
+rounds them to `f32` after every command, on both sides — as movement does
+position — so the client adopts *exactly* the server's weapon.
 
 Every snapshot carries **every** player in the room, the recipient included.
 
@@ -481,12 +609,15 @@ Fields, always serialised in ascending bit order, present only if their bit is s
 | 2 | `yaw` | `u16` | 2 | 4 |
 | 3 | `pitch` | `i16` | 2 | 4 |
 | 4 | `stateFlags` | `u8` | 1 | 4 |
-| 5 | `health` | `u16` | 2 | **5 — reserved in v1** |
+| 5 | `health` | `u16` | 2 | 5 (v4). **0–100** (`MAX_HEALTH`); `0` is dead. Above 100 → `REASON_INVALID_FIELD` |
 | 6–15 | reserved | — | — | must be zero |
 
-In a `FULL` snapshot every implemented bit is set. In a delta, only changed
-fields are set; a player with no changes is omitted from the entity list
+In a `FULL` snapshot every implemented bit — 0 to 5 — is set. In a delta, only
+changed fields are set; a player with no changes is omitted from the entity list
 entirely.
+
+Every player's health is sent to everyone: a remote client needs it to draw a
+death, and the server's rewind needs the same record (§4.5).
 
 **`stateFlags` (bit 4)**
 
@@ -495,7 +626,9 @@ entirely.
 | 0 | Grounded |
 | 1 | Crouched |
 | 2 | Sprinting |
-| 3–7 | Reserved, zero |
+| 3 | Reloading (v4) — the weapon is mid-reload. For drawing other players |
+| 4 | Aiming (v4) — Aim was held in the last command applied. For drawing other players |
+| 5–7 | Reserved, zero |
 
 > **OPEN:** entity kinds other than players (projectiles, pickups) are not in
 > v1. Adding them requires an entity-type discriminator and a version bump.
@@ -542,6 +675,44 @@ again on receipt. Until Phase 7 the requested name is the development token
 | 3 | `u16` | `reasonCode` | §7 |
 
 Size 5 bytes exactly.
+
+### 5.7 `S_COMBAT` (`0x87`, v4)
+
+One combat event the server decided. Sent after the tick that produced it, and
+before that tick's snapshot when one is due. Every field is the server's.
+
+| Offset | Type | Field | Notes |
+| ------ | ---- | ----- | ----- |
+| 0 | `u8` | `type` = `0x87` | |
+| 1 | `u8` | `kind` | **1–5**, below. Anything else → `REASON_INVALID_FIELD` |
+| 2 | — | payload | By `kind`; each kind has one exact size |
+
+| Kind | Name | Sent to | Payload | Size |
+| ---- | ---- | ------- | ------- | ---- |
+| 1 | `SHOT` | everyone **but** the shooter | `shooterId` `u16`, `serverTimeMs` `u32` (the tick it was fired on), `end` 3 × `f32` (where it stopped), `outcome` `u8` (0 nothing in range, 1 the map, 2 a player) | **21** |
+| 2 | `HIT` | the shooter | `victimId` `u16`, `damage` `u16`, `zone` `u8` (1 body, 2 head), `flags` `u8` (bit 0 `KILLED`; bits 1–7 zero) | **8** |
+| 3 | `DAMAGED` | the victim | `attackerId` `u16`, `damage` `u16`, `zone` `u8`, `health` `u16` (left after it, 0–100), `attackerPosition` 3 × `f32` (their feet when they fired) | **21** |
+| 4 | `DEATH` | everyone | `victimId` `u16`, `killerId` `u16`, `flags` `u8` (bit 0 `HEADSHOT`; bits 1–7 zero), `respawnMs` `u16` | **9** |
+| 5 | `RESPAWN` | everyone | `playerId` `u16`, `position` 3 × `f32` (feet), `yaw` `u16` (quantised, §1.2) | **18** |
+
+Player ids are `1`–`65534` (§5.1); `0` or `65535` → `REASON_INVALID_FIELD`.
+
+- **`SHOT`** lets the others draw a remote player's muzzle flash and tracer.
+  `serverTimeMs` lets a client play it when its playback time (§5.3) reaches
+  the shot, so the flash comes from where the shooter is drawn.
+- **`HIT`** is the only source of the shooter's hit marker. A client never
+  shows one for a hit it only predicted.
+- **`DAMAGED`** drives the victim's damage indicator, which points at
+  `attackerPosition`.
+- **`DEATH`**: `respawnMs` is `RESPAWN_DELAY_MS` (3000). A tick's damage is
+  applied in the order its shots were fired; the killer is the player whose
+  damage took the victim's health to 0.
+- **`RESPAWN`** is sent when the player is placed. Their health and
+  ammunition are full again from that moment; the snapshots carry it.
+
+Shots are resolved tick by tick: every shot fired on a tick is resolved
+against the world as it stood, then all of their damage is applied, so two
+players who shoot each other on the same tick can both die (a trade).
 
 ---
 
@@ -598,10 +769,13 @@ Token bucket per connection, per message type. Initial values:
 | `C_INPUT` | 90 / s | 720 |
 | `C_PING` | 4 / s | 24 |
 | `C_LEAVE` | 1 per connection | 1 |
+| `C_SHOT` | 30 / s | 160 (v4) |
 
 The sustained rates sit above what the client sends — at most 60 `C_INPUT`
-(§4.2) and 2 `C_PING` (`PING_INTERVAL_MS` 500) a second — so that jitter is
-never mistaken for a flood.
+(§4.2), 2 `C_PING` (`PING_INTERVAL_MS` 500) and 11.7 `C_SHOT` (700 rounds a
+minute) a second — so that jitter is never mistaken for a flood. A client that
+sends `C_SHOT` faster than its weapon can fire gains nothing even inside the
+limit: a report with no shot behind it is discarded (§4.5).
 
 Each burst is **12 s** of that traffic: the 10 s idle timeout and a fifth more.
 The server lets a connection be silent for up to that timeout, so it must also
@@ -621,14 +795,32 @@ refused once its burst is spent: one sending input at 120 Hz in 24 s.
 | `resumeToken` | any 16 bytes. Never rejected: one that resumes nothing joins a new player (§3.1) |
 | `S_WELCOME` `flags` | bits 1–7 zero; checked by the client (`REASON_INVALID_FIELD`) |
 | `commandCount` | 1 – 8 |
-| `buttons` | bits 10–15 must be zero |
+| `buttons` | bits 11–15 must be zero (v4; bits 10–15 in v2–v3) |
 | `sequence` | strictly increasing within a message; a message's newest `sequence` ≥ the newest already received on the connection (overlap with earlier messages is allowed and ignored, §4.2) |
 | `ackSnapshotTick` | ≤ server's current tick |
 | `pitch` | −32767 – 32767 (decodes to ±π/2) |
+| `C_SHOT` `shotIndex` | 0 – 3 |
+| `C_SHOT` `cameraOffset` | length ≤ 6000 mm (`CAMERA_REPORT_MAX_REACH`, 6 m) |
+| `C_SHOT` `sequence`, `viewTimeMs` | any value: a stale report is discarded and a view time is clamped to the rewind window (§4.5), neither refused |
+
+Checked by the client on what the server sends (`REASON_INVALID_FIELD`):
+
+| Field | Domain |
+| ----- | ------ |
+| `S_SNAPSHOT` `self.weaponState` | 0 – 3 |
+| `S_SNAPSHOT` `self.cooldown`, `self.reloadRemaining` | finite (not NaN, not ±∞) |
+| entity `health`; `S_COMBAT` `health` | 0 – 100 |
+| `S_COMBAT` `kind` | 1 – 5 |
+| `S_COMBAT` `zone` | 1 – 2 |
+| `S_COMBAT` `outcome` | 0 – 2 |
+| `S_COMBAT` `flags` | bits 1–7 zero |
+| `S_COMBAT` player ids | 1 – 65534 |
 
 Out-of-domain values are **rejected, not clamped**, on the server's read path.
 Clamping is for values the server itself derives; a client sending an
-out-of-domain field is a protocol violation.
+out-of-domain field is a protocol violation. A client clamps what it is about
+to send instead: it shortens a camera offset to just under 6 m before
+quantising it, so rounding cannot carry it over.
 
 ---
 
@@ -690,9 +882,36 @@ and three redundant ones) at 60 a second ≈ **2.7 KiB/s**, plus `C_PING` at
 
 A room holds at most **8** players (Q1), so the `FULL` row is the ceiling.
 
-The wire format itself caps a FULL snapshot at **247** entities —
-`floor((MAX_FRAME_BYTES − 19) / 33)` — which any future room limit must stay
-under (`MAX_FULL_SNAPSHOT_ENTITIES` in `shared/src/protocol/constants.ts`).
+The wire format caps a FULL snapshot at a number of entities which any future
+room limit must stay under (`MAX_FULL_SNAPSHOT_ENTITIES` in
+`shared/src/protocol/constants.ts`): **247** in v3, `floor((8192 − 19) / 33)`.
+
+### 8.1 v4 (Phase 5)
+
+The table above was measured on v3. v4 adds, by construction:
+
+- **Snapshot header 37 bytes** (19 + the 18-byte `self` block), and a **full
+  entity of 35 bytes** (33 + `health`). An 8-player `FULL` is
+  37 + 8 × 35 = **317 bytes**, 6.19 KiB/s at 20 Hz. The entity cap becomes
+  `floor((8192 − 37) / 35)` = **233**.
+- A delta pays the 18 `self` bytes always, and 2 bytes per player whose health
+  changed. Health changes only when someone is hit or respawns, so the moving
+  delta grows by about the header. **Measured** (2026-12-21, the same test as
+  above, on v4, per client):
+
+  | Case (8 players) | Bytes / snapshot | Down at 20 Hz |
+  | ---------------- | ---------------- | ------------- |
+  | `FULL` (worst case) | 37 + 8×35 = **317** | **6.19 KiB/s** |
+  | Delta, everyone running and turning | **277.8** (mean) | **5.42 KiB/s** |
+  | Delta, nobody moving | **37** (header and `self`) | **0.72 KiB/s** |
+
+  No `FULL` was needed while everyone was moving (0 %), and no client's
+  prediction was corrected.
+- `S_COMBAT`: a player firing continuously sends each other client one 21-byte
+  `SHOT` per round, 11.7 a second — about 0.24 KiB/s per firing player per
+  recipient. `HIT`, `DAMAGED`, `DEATH` and `RESPAWN` are a few a second at
+  most.
+- Up: one 16-byte `C_SHOT` per round, about 0.18 KiB/s while firing.
 
 ---
 
@@ -721,6 +940,14 @@ Binding, per `CLAUDE.md` §9:
   resumed with the same id and the server's state; queued commands are never
   applied; expiry, `C_LEAVE`, a `1001` close, a violation and a spent token
   each end or refuse it as §3.1 says.
+- Combat (v4): `C_SHOT` and every `S_COMBAT` kind round-trip, and each is
+  refused truncated, over-long, with an unknown kind, out-of-domain fields and
+  reserved bits set. Against a real server: the fire rate, magazine and reload
+  hold however a client floods `C_INPUT` and `C_SHOT`; a report with no shot is
+  discarded; walls stop shots; a shot resolved at the reported view time hits
+  what the shooter saw, and the rewind holds at exactly `MAX_REWIND_MS`; death
+  and respawn; and a suspended, resumed player fires no shot twice. With two
+  real browsers: one player shoots the other and both screens show it.
 
 ---
 
@@ -732,8 +959,8 @@ Binding, per `CLAUDE.md` §9:
 | 1 *(clarification)* | 2026-12-19 | §6: documented the server's transport ceiling (65 536 bytes) and the `1009` close above it. **No version bump.** Nothing a conforming client sends or receives changes: no id, layout, field width, size limit or reason code changed, and a frame that large was already a protocol violation. Recorded so the document matches the server's behaviour (`CLAUDE.md` §7). |
 | 1 *(clarification)* | 2026-12-19 | §3, §4.2, §6, §6.2, §7, §8, §9: **room capacity 8** (Q1) with `REASON_ROOM_FULL` after authentication; HTTP-level refusals (`403` origin, `503` capacity/failure); §4.2 brought into line with §6.2 — out-of-order sequences disconnect, and the cross-message rule is stated precisely (overlap allowed, going backwards not); encoder representability rules. **No version bump:** no id, layout, field width or size limit changed, `REASON_ROOM_FULL` already existed, §6.2 already called out-of-order sequences a violation, and no conforming client's traffic is affected. |
 | **2** | 2026-12-19 | **Phase 4.** Wire changes, hence the bump: **`S_WELCOME` gains `mapId`** (`str(n)`, 1–32 bytes, offset 15; size `17 + n`, minimum 18) so a client never plays on a map the server is not running; **`buttons` bit 9 is `Walk`**, reserved bits are now 10–15; **bit 8 `Aim` is acted on by movement** (a meaning change). Clarifications, none of which change a byte: §1.2 position quantisation decided against, with the reason; §3 message order after the welcome and the browser client's timeout, abort and reconnect rules; §4.1 development-token display names; §4.2 send cadence (≤ 1 per frame, new commands + 3 redundant, max 8), holding and catch-up; §5.3 what `ackInputSequence` guarantees, the recipient included in every snapshot, `FULL` when the player set changes or the baseline is gone; §5.5 name sanitisation and text-only rendering (SEC-8); §6.1 rate limits checked against the client, and their bursts raised to cover the idle timeout (`C_INPUT` 120 → 720, `C_PING` 8 → 24; server policy, no byte changes); §3 and §5.1 the client builds its map and draws a frame before connecting, refuses a welcome naming any other map, and does not count time its own page was stalled against the handshake timeout; §8 measured. |
-
 | **3** | 2026-12-19 | **Phase 4, session resumption** (§3.1) — manual playtesting found a player switching browser tabs reset to a spawn: the background tab's timers were throttled, the idle timeout closed it, and its reconnect joined a new player. Wire changes, hence the bump: **`C_HELLO` gains `resumeToken`** (16 bytes after `idToken`; size `21 + n`, minimum 21); **`S_WELCOME` gains `flags`** (bit 0 `RESUMED`, bits 1–7 reserved) **and `resumeToken`** (size `34 + n`, minimum 35); the transport closing (other than `1001`) or `REASON_TIMEOUT` now **suspends** the player for 120 s instead of removing them (a meaning change). Rules: §6 step 6 refuses another version's `C_HELLO` with `REASON_VERSION_MISMATCH` before judging its length, and the client checks a welcome's version before its length, so a v2 peer hears the right reason; §3 the client sends a ping from arriving snapshots when its timers are throttled. |
+| **4** | 2026-12-21 | **Phase 5, combat** — server-authoritative hitscan, health, ammunition, death and respawn (`PROJECT.md` Q4–Q7). Wire changes, hence the bump: **`buttons` bit 10 is `Reload`**, reserved bits are now 11–15, and **bit 7 `Fire` is acted on** (a meaning change; §4.2.2); new **`C_SHOT` (`0x06`, 16 bytes)** reporting a shot's camera offset and view time (§4.5); **`S_SNAPSHOT` gains an 18-byte `self` block** at offset 18 (header 19 → 37 bytes), **entity `health` (bit 5) is active** and set in every `FULL` (full entity 33 → 35 bytes), **`stateFlags` bits 3 `Reloading` and 4 `Aiming`**; new **`S_COMBAT` (`0x87`)** with kinds `SHOT`, `HIT`, `DAMAGED`, `DEATH` and `RESPAWN` (§5.7). Rules: the weapon steps once per applied command and never on held or idle ticks; dead players' buttons are ignored; a respawn is a second exception to the `ackInputSequence` contract; a suspended player keeps their combat state and can be shot; §6.1 `C_SHOT` rate limit (30/s, burst 160); §6.2 the new domains, client-side checks included; §8.1 v4 sizes, computed. Also: a blank line inside this table, which split it in two, removed. |
 
 Every future entry states what changed and why. A protocol change without an
 entry here is an incomplete change.

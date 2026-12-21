@@ -13,6 +13,7 @@ import {
   SNAPSHOT_HEADER_BYTES,
   SNAPSHOT_HZ,
   createLogger,
+  type CombatEvent,
   type PlayerSnapshotState,
 } from "../../packages/shared/src/index.ts";
 import { LocalPrediction, LocalStateResult, MotorSimulation } from "../../packages/client/src/net/LocalPrediction.ts";
@@ -117,6 +118,7 @@ class NetClient implements NetworkListener {
   readonly prediction: LocalPrediction;
   readonly events: string[] = [];
   readonly outcomes = new Map<string, number>();
+  readonly combat: CombatEvent[] = [];
   lastLocal: { ack: number; state: PlayerSnapshotState } | null = null;
   /** Commands this client has produced, all sessions. */
   commandsMade = 0;
@@ -181,6 +183,10 @@ class NetClient implements NetworkListener {
     this.lastLocal = { ack, state };
     const outcome = this.prediction.localState(ack, state);
     this.outcomes.set(outcome, this.count(outcome) + 1);
+  }
+
+  onCombat(event: CombatEvent): void {
+    this.combat.push(event);
   }
 
   /** One fixed tick of the game loop's network path. */

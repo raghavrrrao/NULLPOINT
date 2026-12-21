@@ -2,6 +2,7 @@ import {
   CLIENT_BASELINE_HISTORY,
   SNAPSHOT_FLAG_FULL,
   reconstructSnapshot,
+  type SelfState,
   type SnapshotMessage,
   type SnapshotStates,
 } from "@nullpoint/shared";
@@ -14,6 +15,8 @@ export interface ReceivedSnapshot {
   readonly ackInputSequence: number;
   readonly full: boolean;
   readonly states: SnapshotStates;
+  /** The local player's weapon and respawn timer, as of `ackInputSequence`. Never delta-coded. */
+  readonly self: SelfState;
 }
 
 export interface SnapshotReceiverStats {
@@ -84,6 +87,7 @@ export class SnapshotReceiver {
       ackInputSequence: message.ackInputSequence,
       full,
       states: result.states,
+      self: message.self,
     };
   }
 

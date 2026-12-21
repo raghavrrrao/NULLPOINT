@@ -13,8 +13,8 @@ import { decodePitch, decodeYaw, encodePitch, encodeYaw } from "../protocol/quan
 import type { InputCommand } from "../protocol/messages.ts";
 import type { MoveIntent } from "../types/index.ts";
 
-/** Movement buttons for an intent. Fire is the weapon's, not the motor's, and is passed in. */
-export function buttonsFromIntent(intent: Readonly<MoveIntent>, fire = false): number {
+/** Movement buttons for an intent. Fire and Reload are the weapon's, not the motor's, and are passed in. */
+export function buttonsFromIntent(intent: Readonly<MoveIntent>, fire = false, reload = false): number {
   let buttons = 0;
   if (intent.forward > 0) buttons |= Button.Forward;
   if (intent.forward < 0) buttons |= Button.Back;
@@ -26,6 +26,7 @@ export function buttonsFromIntent(intent: Readonly<MoveIntent>, fire = false): n
   if (intent.walk) buttons |= Button.Walk;
   if (intent.aim) buttons |= Button.Aim;
   if (fire) buttons |= Button.Fire;
+  if (reload) buttons |= Button.Reload;
   return buttons;
 }
 
@@ -42,6 +43,16 @@ export function quantisedPitch(pitch: number): number {
 /** A command as it will arrive at the server: angles already through quantisation. */
 export function createInputCommand(sequence: number, buttons: number, yaw: number, pitch: number): InputCommand {
   return { sequence, buttons, yaw: quantisedYaw(yaw), pitch: quantisedPitch(pitch) };
+}
+
+/**
+ * The command a dead player's command is applied as (`NETWORK_PROTOCOL.md`
+ * §4.2.2): every button released, only the look direction kept. The server
+ * applies it and the client predicts it, so a dead player stands still on
+ * both sides.
+ */
+export function releasedCommand(command: Readonly<InputCommand>): InputCommand {
+  return { sequence: command.sequence, buttons: 0, yaw: command.yaw, pitch: command.pitch };
 }
 
 /**

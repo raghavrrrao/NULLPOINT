@@ -1,9 +1,8 @@
 import {
   CAMERA_CONFIG,
-  PLAYER_CONFIG,
+  WeaponState,
   createLogger,
   createMoveIntent,
-  formatAmmo,
   vec3,
   wrapAngle,
   type MoveIntent,
@@ -18,11 +17,16 @@ import { PlayerCombatant, PLAYER_COMBAT_DEFAULTS } from "../entities/PlayerComba
 import { DamageableRegistry } from "../combat/DamageableRegistry.ts";
 import { WeaponSystem } from "../combat/WeaponSystem.ts";
 import { FpsMeter } from "../debug/FpsMeter.ts";
+import type { BodyLandmarks } from "../character/bodyLandmarks.ts";
 import { Player } from "../entities/Player.ts";
 import { InputAction, InputManager } from "../input/InputManager.ts";
 import { CombatHud } from "../ui/CombatHud.ts";
+import type { DamageIndicatorElements } from "../ui/DamageIndicator.ts";
+import type { DeathOverlayElements } from "../ui/DeathOverlay.ts";
+import type { HealthHudElements } from "../ui/HealthHud.ts";
 import { PhysicsWorld } from "../physics/PhysicsWorld.ts";
 import { Renderer } from "../render/Renderer.ts";
+import { HitboxView } from "../render/HitboxView.ts";
 import { createSceneEnvironment, type SceneEnvironment } from "../render/SceneEnvironment.ts";
 import { ThirdPersonCamera } from "../render/ThirdPersonCamera.ts";
 import { DebugHud } from "../ui/DebugHud.ts";
@@ -31,6 +35,8 @@ import { LookSettingsStore, type SettingsStorage } from "../settings/lookSetting
 import { Arena } from "../world/Arena.ts";
 import type { MapDefinition, SpawnPoint } from "../map/types.ts";
 import type { NetworkSession } from "../net/NetworkSession.ts";
+import { WeaponPrediction } from "../net/WeaponPrediction.ts";
+import { debugReadout, inspectGame, type GameParts } from "./gameInspection.ts";
 import { GameLoop } from "./GameLoop.ts";
 import { NetworkPlay } from "./NetworkPlay.ts";
 
@@ -47,6 +53,10 @@ export interface GameElements {
   readonly netStatus: HTMLElement;
   /** The mouse-sensitivity sliders on the overlay. */
   readonly lookSettings: HTMLElement;
+  /** Networked play's combat HUD; hidden in the sandbox. */
+  readonly health: HealthHudElements;
+  readonly damage: DamageIndicatorElements;
+  readonly death: DeathOverlayElements;
 }
 
 /** `localStorage`, or nothing where reading the property itself throws (a blocked origin). */
@@ -76,9 +86,9 @@ export class Game {
   private readonly lookSettings: LookSettingsPanel;
   private readonly input: InputManager;
   private readonly hud: DebugHud;
-  private readonly hudBody: HTMLElement;
   private readonly loop: GameLoop;
   private readonly fps = new FpsMeter();
+  private readonly hitboxes = new HitboxView();
 
   private readonly damageables = new DamageableRegistry();
   private readonly combatant: PlayerCombatant;
@@ -97,6 +107,8 @@ export class Game {
   private readonly spawn: SpawnPoint;
   /** Networked play, or `null` for the single-player sandbox. */
   private readonly net: NetworkPlay | null;
+  /** What the read-only views see: the subsystems themselves. */
+  private readonly parts: GameParts;
 
   private constructor(
     elements: GameElements,
@@ -141,11 +153,15 @@ export class Game {
     this.camera.snapTo(spawn.position.x, spawn.position.y, spawn.position.z, CAMERA_CONFIG.pivotHeight);
 
     this.audio = createAudioSystem();
+    // Networked, the weapon is the server's: predicted per command, and only
+    // presented by `WeaponSystem`, which then shows the prediction's state.
+    const prediction = session === null ? null : new WeaponPrediction();
     this.weapon = new WeaponSystem(physics, this.damageables, this.audio, {
       // Parented to the right hand so the rifle inherits the character's
       // movement, rotation and animation without any per-frame bookkeeping.
       attachTo: this.player.weaponAttachment,
       ignoreCollider: this.player.characterCollider,
+      ...(prediction === null ? {} : { runtime: prediction.runtime }),
     });
     // Impact marks and tracers are world-space, so they hang off the scene
     // rather than the weapon — otherwise they would follow the gun around.
@@ -194,12 +210,14 @@ export class Game {
       ammo: elements.ammo,
     });
 
-    this.hudBody = DebugHud.mountTitle(elements.hud);
-    this.hud = new DebugHud(this.hudBody);
+    this.environment.scene.add(this.hitboxes.group);
+    // Development only, like Shift+F3: a player's build never shows it, and F3
+    // does nothing there (`import.meta.env.DEV` is statically false).
+    this.hud = new DebugHud(elements.hud, import.meta.env.DEV);
     window.addEventListener("keydown", this.onDebugKey);
 
     this.net =
-      session === null
+      session === null || prediction === null
         ? null
         : new NetworkPlay({
             session,
@@ -214,7 +232,30 @@ export class Game {
             },
             netgraph: elements.netgraph,
             banner: elements.netStatus,
+            weapon: this.weapon,
+            prediction,
+            combatHud: this.combatHud,
+            hud: { health: elements.health, damage: elements.damage, death: elements.death },
           });
+
+    this.parts = {
+      player: this.player,
+      camera: this.camera,
+      renderer: this.renderer,
+      fps: this.fps,
+      lookSettings: this.lookSettings,
+      net: this.net,
+      map: this.map,
+      spawn: this.spawn,
+      weapon: this.weapon,
+      combatHud: this.combatHud,
+      audio: this.audio,
+      arena: this.arena,
+      combatant: this.combatant,
+      bots: this.bots,
+      characterSource: this.characterSource,
+      hitboxes: this.hitboxes,
+    };
 
     this.loop = new GameLoop({
       fixedUpdate: (dt) => this.fixedUpdate(dt),
@@ -246,9 +287,25 @@ export class Game {
   private readonly onDebugKey = (event: KeyboardEvent): void => {
     if (event.code === "F3") {
       event.preventDefault();
-      this.hud.toggle();
+      // Both development only. The hit volumes draw through walls, so in a
+      // player's build they would show where everyone hides; the debug HUD is
+      // not the game's HUD. `import.meta.env.DEV` is statically false there,
+      // and both branches are dropped.
+      if (!import.meta.env.DEV) return;
+      if (event.shiftKey) this.hitboxes.visible = !this.hitboxes.visible;
+      else this.hud.toggle();
     }
   };
+
+  /** The hit volumes of everyone who can be shot, where each is drawn this frame. */
+  private placeHitboxes(): void {
+    if (!this.hitboxes.visible) return;
+    this.hitboxes.begin();
+    if (!(this.net?.dead ?? this.combatant.isDead)) {
+      this.hitboxes.add(this.player.hitboxPose());
+    }
+    this.net?.forEachHittable((pose) => this.hitboxes.add(pose));
+  }
 
   private fixedUpdate(dt: number): void {
     const started = performance.now();
@@ -272,7 +329,8 @@ export class Game {
 
     // Dead players do not drive. The intent is blanked rather than the
     // simulation skipped, so gravity, collision and settling still run.
-    const dead = this.combatant.isDead;
+    // Networked, the server says who is dead.
+    const dead = this.net?.dead ?? this.combatant.isDead;
     if (dead) {
       this.intent.forward = 0;
       this.intent.right = 0;
@@ -284,11 +342,27 @@ export class Game {
     if (this.net !== null) {
       // The command, not the raw intent: quantised as the server will see it,
       // and turned back into an intent by the same function the server uses.
-      this.net.predict(this.intent, this.input.isHeld(InputAction.Fire), this.camera.viewYaw, this.camera.viewPitch, dt);
-    } else {
-      this.player.fixedUpdate(this.intent, dt);
+      // A press shorter than a tick still reaches the command. The weapon runs
+      // inside, per command; here it only recovers its recoil.
+      this.weapon.settle(dt);
+      this.renderer.camera.getWorldPosition(this.cameraWorldPosition);
+      this.net.predict(
+        this.intent,
+        !dead && (this.input.isHeld(InputAction.Fire) || this.input.wasPressed(InputAction.Fire)),
+        !dead && (this.input.isHeld(InputAction.Reload) || this.input.wasPressed(InputAction.Reload)),
+        this.camera.viewYaw,
+        this.camera.viewPitch,
+        dt,
+        this.cameraWorldPosition,
+      );
+      // The server owns death and respawn: nothing local decides either.
+      this.physics.syncColliders();
+      this.input.endTick();
+      this.physicsMs = performance.now() - started;
+      return;
     }
 
+    this.player.fixedUpdate(this.intent, dt);
     if (this.combatant.fixedUpdate(dt)) {
       const point = this.combatant.spawnPoint;
       this.teleport(point.x, point.y, point.z);
@@ -296,10 +370,9 @@ export class Game {
 
     // Refreshes the query pipeline the camera, headroom and hitscan read from.
     // Stepped before the weapon so shots trace against this tick's positions.
-    // Networked play only syncs: nothing but the map may enter the broad phase
-    // there, or prediction stops matching the server (`PhysicsWorld.syncColliders`).
-    if (this.net !== null) this.physics.syncColliders();
-    else this.physics.step();
+    // Networked play only syncs, above: nothing but the map may enter the broad
+    // phase there, or prediction stops matching the server (`PhysicsWorld.syncColliders`).
+    this.physics.step();
 
     this.renderer.camera.getWorldPosition(this.cameraWorldPosition);
     this.renderer.camera.getWorldDirection(this.cameraWorldDirection);
@@ -334,13 +407,17 @@ export class Game {
     // instead of permanently re-aiming the player.
     this.camera.setRecoil(this.weapon.recoil.pitch, this.weapon.recoil.yaw);
 
-    this.player.render(alpha, dt);
+    // Dead, the character topples as every other client draws it.
+    const dead = this.net?.dead ?? this.combatant.isDead;
+    this.player.render(alpha, dt, dead);
     // Applied after the animation mixer so the weapon pose wins on the bones it
     // touches, leaving legs and hips entirely to the locomotion clips.
+    // A reload, or death, lowers the rifle as a sprint does: the interim pose.
+    const lowered = dead || this.weapon.runtime.state === WeaponState.Reloading;
     this.player.applyWeaponPose(
       {
-        aiming: this.intent.aim,
-        sprinting: this.intent.sprint && !this.intent.aim,
+        aiming: this.intent.aim && !lowered,
+        sprinting: lowered || (this.intent.sprint && !this.intent.aim),
         aimYaw: this.camera.viewYaw,
         aimPitch: this.camera.viewPitch,
         bodyYaw: this.player.state.yaw,
@@ -352,7 +429,8 @@ export class Game {
     this.weapon.render(dt);
     this.arena.update(dt);
     for (const bot of this.bots) bot.render(dt);
-    this.net?.frame(dt, performance.now());
+    this.net?.frame(dt, performance.now(), this.camera.viewYaw);
+    this.placeHitboxes();
 
     const p = this.player.object.position;
     this.camera.update(
@@ -371,42 +449,7 @@ export class Game {
     }
     this.combatHud.update(this.weapon.runtime, this.camera.aimAmount, dt);
 
-    this.hud.update(
-      {
-        fps: this.fps.fps,
-        frameTimeMs: this.fps.frameTimeMs,
-        worstFrameTimeMs: this.fps.worstFrameTimeMs,
-        state: this.player.movementState,
-        grounded: this.player.grounded,
-        position: this.player.position,
-        velocity: this.player.velocity,
-        speed: this.player.horizontalSpeed,
-        drawCalls: this.renderer.drawCalls,
-        triangles: this.renderer.triangles,
-        physicsMs: this.physicsMs,
-        characterSource: this.characterSource,
-        weaponName: this.weapon.definition.id,
-        magazine: this.weapon.runtime.magazine,
-        reserve: this.weapon.runtime.reserve,
-        weaponState: this.weapon.runtime.state,
-        aiming: this.weapon.runtime.aiming,
-        aimTarget: this.weapon.currentAimTargetId,
-        lastDamage: this.weapon.lastShotOutcome.damage,
-        lastTarget: this.weapon.lastShotOutcome.targetId,
-        health: this.combatant.health,
-        maxHealth: this.combatant.maxHealth,
-        respawnIn: this.combatant.timeToRespawn,
-        bots: this.bots.map((bot) => ({
-          id: bot.damageableId,
-          state: bot.botState,
-          health: bot.health,
-          distance: bot.distance,
-          lineOfSight: bot.hasLineOfSight,
-          cooldown: bot.fireCooldown,
-        })),
-      },
-      performance.now(),
-    );
+    if (this.hud.visible) this.hud.update(debugReadout(this.parts, this.physicsMs), performance.now());
   }
 
   /**
@@ -414,116 +457,17 @@ export class Game {
    * Not part of the production bundle — see `main.ts`.
    */
   inspect(): Record<string, unknown> {
-    return {
-      position: { ...this.player.position },
-      velocity: { ...this.player.velocity },
-      movementState: this.player.movementState,
-      grounded: this.player.grounded,
-      crouching: this.player.isCrouching,
-      speed: this.player.horizontalSpeed,
-      yaw: this.player.state.yaw,
-      cameraYaw: this.camera.yaw,
-      cameraPitch: this.camera.pitch,
-      cameraBoom: this.camera.boomDistance,
-      cameraLift: this.camera.lift,
-      lookSensitivity: this.camera.lookSensitivity,
-      lookSettings: this.lookSettings.settings,
-      cameraPosition: this.renderer.camera.position.toArray(),
-      fps: this.fps.fps,
-      drawCalls: this.renderer.drawCalls,
-      characterSource: this.characterSource,
-      net: this.net?.inspect() ?? null,
-      mapId: this.map.id,
-      mapName: this.map.name,
-      mapBounds: this.map.bounds,
-      spawnId: this.spawn.id,
-      spawnCount: this.map.spawns.length,
-      spawns: this.map.spawns.map((s) => ({ id: s.id, position: { ...s.position }, yaw: s.yaw })),
-      nearestSpawn: this.nearestSpawnId(),
-      standHeight: PLAYER_CONFIG.standHeight,
-      characterHeight: this.player.characterHeight,
+    return inspectGame(this.parts);
+  }
 
-      aiming: this.weapon.runtime.aiming,
-      aimAmount: this.camera.aimAmount,
-      bodyYaw: this.player.state.yaw,
-      bodyYawOffset: wrapAngle(this.camera.viewYaw - this.player.state.yaw),
-      poseAimBlend: this.player.aimBlend,
-      handGripError: this.player.handGripError(),
-      poseAngles: this.player.poseAngles(),
-      footHeight: this.player.footHeight(),
-      footPositions: this.player.footPositions(),
-      animationClip: this.player.animationClip,
-      groundingOffset: this.player.groundingOffset,
-      weaponForward: this.weapon.weaponForward(this.cameraWorldDirection.clone()).toArray(),
-      fov: this.renderer.camera.fov,
-      weaponId: this.weapon.definition.id,
-      weaponState: this.weapon.runtime.state,
-      magazine: this.weapon.runtime.magazine,
-      reserve: this.weapon.runtime.reserve,
-      ammo: formatAmmo(this.weapon.runtime),
-      shotsFired: this.weapon.runtime.shotsFired,
-      recoilPitch: this.weapon.recoil.pitch,
-      muzzle: this.weapon.muzzleWorldPosition(this.cameraWorldPosition.clone()).toArray(),
-      grip: this.weapon.gripWorldPosition(this.cameraWorldPosition.clone()).toArray(),
-      muzzleFlashVisible: this.weapon.muzzleFlashVisible,
-      muzzleFlashCount: this.weapon.muzzleFlashCount,
-      effectCount: this.weapon.effects.activeCount,
-      aimTargetId: this.weapon.currentAimTargetId,
-      lastShot: { ...this.weapon.lastShotOutcome },
-      hitMarkerCount: this.combatHud.markerCount,
-      audioReady: this.audio.isReady,
-      audioPlays: this.audio.playCount,
-      targets: this.arena.targets.map((target) => ({
-        id: target.damageableId,
-        health: target.health,
-        maxHealth: target.maxHealth,
-        alive: target.isAlive,
-        moving: target.isMoving,
-        position: target.worldPosition,
-      })),
-
-      playerHealth: this.combatant.health,
-      playerMaxHealth: this.combatant.maxHealth,
-      playerAlive: this.combatant.isAlive,
-      playerDeaths: this.combatant.deathCount,
-      playerRespawnIn: this.combatant.timeToRespawn,
-      bots: this.bots.map((bot) => ({
-        id: bot.damageableId,
-        state: bot.botState,
-        health: bot.health,
-        maxHealth: bot.maxHealth,
-        alive: bot.isAlive,
-        distance: bot.distance,
-        lineOfSight: bot.hasLineOfSight,
-        cooldown: bot.fireCooldown,
-        respawnIn: bot.respawnCountdown,
-        shotsFired: bot.shotCount,
-        lastShotHitPlayer: bot.lastShotFired?.hitPlayer ?? false,
-        position: { ...bot.position },
-      })),
-    };
+  /** Development hook: the drawn body, to measure the hit volumes against. */
+  bodyLandmarks(): BodyLandmarks | null {
+    return this.player.bodyLandmarks();
   }
 
   /** Development hook: restores every training target to full health. */
   resetTargets(): void {
     this.arena.resetTargets();
-  }
-
-  /** Id of the spawn point nearest the player. Development hook. */
-  private nearestSpawnId(): string {
-    let best = this.spawn.id;
-    let bestDistance = Number.POSITIVE_INFINITY;
-    for (const point of this.map.spawns) {
-      const distance = Math.hypot(
-        point.position.x - this.player.position.x,
-        point.position.z - this.player.position.z,
-      );
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        best = point.id;
-      }
-    }
-    return best;
   }
 
   /** Development hook: restores the player to full health immediately. */
@@ -572,6 +516,7 @@ export class Game {
     this.audio.dispose();
     this.net?.dispose();
     this.player.dispose();
+    this.hitboxes.dispose();
     this.arena.dispose();
     this.renderer.dispose();
     this.physics.dispose();

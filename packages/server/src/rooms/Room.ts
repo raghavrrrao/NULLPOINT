@@ -2,31 +2,36 @@ import {
   INPUT_STARVATION_TICKS,
   LIMITS,
   MAX_PLAYERS_PER_ROOM,
-  MovementState,
-  PLAYER_CONFIG,
   SIM_HZ,
   SNAPSHOT_FLAG_FULL,
   SNAPSHOT_HZ,
   ServerMessageType,
-  StateFlag,
   createLogger,
   deltaEntities,
   fallbackDisplayName,
   fullEntities,
   sanitizeDisplayName,
-  toWireState,
   type GameplayMap,
   type InputCommand,
-  type PlayerSnapshotState,
+  type ShotReportMessage,
   type SnapshotMessage,
-  type SpawnPoint,
   type Vec3,
 } from "@nullpoint/shared";
 
+import {
+  CombatSystem,
+  type CombatDiagnostics,
+  type OutgoingCombatEvent,
+  type RespawnPlacement,
+} from "../combat/CombatSystem.ts";
 import { ServerPlayer } from "../sim/ServerPlayer.ts";
 import type { ServerWorld } from "../sim/world.ts";
+import { RoomStats, type RoomDiagnostics } from "./roomStats.ts";
+import { rewindTimeline, wireStates } from "./roomSnapshots.ts";
 import { RecipientBaseline, SnapshotHistory } from "./snapshotBaselines.ts";
-import { placeSpawn } from "./spawnPlacement.ts";
+import { Spawner } from "./spawner.ts";
+
+export type { RoomDiagnostics } from "./roomStats.ts";
 
 const log = createLogger("room");
 
@@ -34,41 +39,6 @@ const SIM_DT = 1 / SIM_HZ;
 const TICKS_PER_SNAPSHOT = Math.round(SIM_HZ / SNAPSHOT_HZ);
 /** Bounded so a burst cannot bank a long tail of movement. */
 const MAX_QUEUED_COMMANDS = LIMITS.commandCountMax * 2;
-/** Longest a joining player is given to land on the floor, ticks (2 s). */
-const SPAWN_SETTLE_TICKS = 120;
-/** Gap kept between a joining player and anyone already standing, metres. */
-const SPAWN_CLEARANCE = 0.1;
-
-export interface RoomDiagnostics {
-  readonly tick: number;
-  readonly players: number;
-  readonly lastTickMs: number;
-  readonly worstTickMs: number;
-  readonly snapshotsSent: number;
-  readonly fullSnapshotsSent: number;
-  readonly lastSnapshotBytes: number;
-  readonly averageSnapshotBytes: number;
-  /** Bytes of every snapshot sent, and of the FULL ones among them, since start. */
-  readonly totalSnapshotBytes: number;
-  readonly fullSnapshotBytes: number;
-  /** Ticks on which a player was held for want of input, since start. */
-  readonly heldTicks: number;
-  /** Extra commands applied to recover held time, since start. */
-  readonly catchUpCommands: number;
-  /** New commands queued, since start — not counting redundant repeats. */
-  readonly commandsAccepted: number;
-  /**
-   * Times a player's hold ran out and the room began simulating them idle,
-   * since start. With {@link queueOverflows} and {@link inputGaps}, every time
-   * the room departed from a client's commands — the only times that client's
-   * prediction can be wrong.
-   */
-  readonly idleRuns: number;
-  /** Times a player's queue overflowed and its oldest commands were dropped, since start. */
-  readonly queueOverflows: number;
-  /** Times a player's commands resumed past a gap — commands lost beyond the redundancy — since start. */
-  readonly inputGaps: number;
-}
 
 /** One player and everything the room tracks about their input and snapshots. */
 interface Slot {
@@ -114,7 +84,13 @@ interface Slot {
  * never start inside each other — they would not be pushed apart, because
  * players do not collide (`ServerWorld`).
  *
- * Combat, health and respawn-on-death are Phase 5.
+ * **Combat** is `CombatSystem`'s, driven from here: each applied command
+ * runs its player's weapon after its movement, and the tick's shots are
+ * resolved once every command of the tick has been applied — against the
+ * players as each shooter saw them, rewound through the same snapshot record
+ * the delta baselines use. A dead player's commands are applied with every
+ * button released, and the player is placed at a spawn when their respawn is
+ * due (`NETWORK_PROTOCOL.md` §4.2.2, §5.7).
  */
 export class Room {
   readonly map: GameplayMap;
@@ -122,29 +98,24 @@ export class Room {
   private readonly world: ServerWorld;
   private readonly slots = new Map<number, Slot>();
   private readonly history = new SnapshotHistory();
+  private readonly spawner: Spawner;
+  private readonly stats = new RoomStats();
+  private readonly combat: CombatSystem;
 
   private tickCount = 0;
+  /** Where the next respawn's search starts: round-robin, as joining is. */
+  private respawnCursor = 0;
   private nextPlayerId: number = LIMITS.playerIdMin;
   private ticksSinceSnapshot = 0;
-
-  // Diagnostics.
-  private lastTickMs = 0;
-  private worstTickMs = 0;
-  private snapshotsSent = 0;
-  private fullSnapshotsSent = 0;
-  private lastSnapshotBytes = 0;
-  private totalSnapshotBytes = 0;
-  private fullSnapshotBytes = 0;
-  private heldTicks = 0;
-  private catchUpCommands = 0;
-  private commandsAccepted = 0;
-  private idleRuns = 0;
-  private queueOverflows = 0;
-  private inputGaps = 0;
 
   constructor(world: ServerWorld) {
     this.world = world;
     this.map = world.map;
+    this.spawner = new Spawner(world);
+    this.combat = new CombatSystem(
+      (origin, direction, maxDistance) => world.castStaticRay(origin, direction, maxDistance),
+      (playerId) => this.respawn(playerId),
+    );
   }
 
   get tick(): number {
@@ -161,55 +132,18 @@ export class Room {
   }
 
   get diagnostics(): RoomDiagnostics {
-    return {
-      tick: this.tickCount,
-      players: this.slots.size,
-      lastTickMs: this.lastTickMs,
-      worstTickMs: this.worstTickMs,
-      snapshotsSent: this.snapshotsSent,
-      fullSnapshotsSent: this.fullSnapshotsSent,
-      lastSnapshotBytes: this.lastSnapshotBytes,
-      averageSnapshotBytes: this.snapshotsSent === 0 ? 0 : this.totalSnapshotBytes / this.snapshotsSent,
-      totalSnapshotBytes: this.totalSnapshotBytes,
-      fullSnapshotBytes: this.fullSnapshotBytes,
-      heldTicks: this.heldTicks,
-      catchUpCommands: this.catchUpCommands,
-      commandsAccepted: this.commandsAccepted,
-      idleRuns: this.idleRuns,
-      queueOverflows: this.queueOverflows,
-      inputGaps: this.inputGaps,
-    };
+    return this.stats.report(this.tickCount, this.slots.size);
   }
 
-  /**
-   * Picks a spawn.
-   *
-   * **Temporary, development only.** Round-robin over the map's spawn points.
-   * Real selection is a game-mode decision and is still OPEN (`PROJECT.md` Q2/Q8).
-   */
-  private selectSpawn(): SpawnPoint {
-    const spawns = this.map.spawns;
-    if (spawns.length === 0) throw new Error(`map ${this.map.id} has no spawns`);
-    return placeSpawn(
-      spawns,
-      this.slots.size % spawns.length,
-      (feet, from) => this.world.canStandAt(feet, from) && !this.occupied(feet),
-    );
+  get combatDiagnostics(): CombatDiagnostics {
+    return this.combat.diagnostics;
   }
 
-  /**
-   * Whether a standing player here would overlap one already in the room.
-   * Checked by position, not by Rapier: players are not in the broad phase
-   * (`ServerWorld`).
-   */
-  private occupied(feet: Readonly<Vec3>): boolean {
-    const clearance = 2 * PLAYER_CONFIG.radius + SPAWN_CLEARANCE;
-    for (const slot of this.slots.values()) {
-      const other = slot.player.state.position;
-      if (Math.abs(other.y - feet.y) >= PLAYER_CONFIG.standHeight) continue;
-      if (Math.hypot(other.x - feet.x, other.z - feet.z) < clearance) return true;
-    }
-    return false;
+  /** Where everyone in the room stands, but `except`: what a new arrival must not overlap. */
+  private standing(except?: number): Vec3[] {
+    const feet: Vec3[] = [];
+    for (const [playerId, slot] of this.slots) if (playerId !== except) feet.push(slot.player.state.position);
+    return feet;
   }
 
   /** Allocates an id that is free in this room. Ids are reused after a leave. */
@@ -234,13 +168,9 @@ export class Room {
     if (this.isFull) throw new Error(`room is full (${MAX_PLAYERS_PER_ROOM} players)`);
     const playerId = this.allocatePlayerId();
     const displayName = sanitizeDisplayName(requestedName, fallbackDisplayName(playerId));
-    const player = new ServerPlayer(playerId, displayName, this.world, this.selectSpawn());
-    // Spawn points sit a little above the floor. Bounded, so one over nothing
-    // cannot stall the join.
-    for (let i = 0; i < SPAWN_SETTLE_TICKS && !player.state.grounded; i++) {
-      player.applyIdleTick(SIM_DT);
-      this.world.syncColliders();
-    }
+    const spawn = this.spawner.choose(this.slots.size, this.standing());
+    const player = new ServerPlayer(playerId, displayName, this.world, spawn);
+    this.spawner.land(player);
     this.slots.set(playerId, {
       player,
       queue: [],
@@ -250,6 +180,7 @@ export class Room {
       idle: false,
       owedTicks: 0,
     });
+    this.combat.add(playerId);
     log.info(`player ${playerId} joined; ${this.slots.size} in room`);
     return player;
   }
@@ -259,6 +190,7 @@ export class Room {
     if (slot === undefined) return;
     slot.player.dispose();
     this.slots.delete(playerId);
+    this.combat.remove(playerId);
     log.info(`player ${playerId} left; ${this.slots.size} in room`);
   }
 
@@ -297,6 +229,9 @@ export class Room {
     slot.owedTicks = 0;
     slot.idle = false;
     slot.player.restartSequence();
+    // Health and the weapon are the server's and stay; the old connection's
+    // shot reports, and the buttons it last held, go with it.
+    this.combat.resetConnection(playerId);
     log.info(`player ${playerId} resumed`);
     return slot.player;
   }
@@ -332,19 +267,34 @@ export class Room {
     for (const command of commands) {
       if (command.sequence <= previous) continue;
       // A connection's first command has nothing before it to miss.
-      if (command.sequence > previous + 1 && (slot.receivedInput || queued > 0)) this.inputGaps += 1;
+      if (command.sequence > previous + 1 && (slot.receivedInput || queued > 0)) this.stats.inputGaps += 1;
       queue.push(command);
       queued += 1;
       previous = command.sequence;
     }
     if (queued > 0) slot.receivedInput = true;
-    this.commandsAccepted += queued;
+    this.stats.commandsAccepted += queued;
 
     if (queue.length > MAX_QUEUED_COMMANDS) {
       queue.splice(0, queue.length - MAX_QUEUED_COMMANDS);
-      this.queueOverflows += 1;
+      this.stats.queueOverflows += 1;
     }
     return queued;
+  }
+
+  /**
+   * Keeps a validated shot report until the command it names is applied. It
+   * describes how a shot was aimed; it cannot make one (§4.5).
+   */
+  storeShotReport(playerId: number, report: ShotReportMessage): void {
+    const slot = this.slots.get(playerId);
+    if (slot === undefined) return;
+    this.combat.storeReport(playerId, report, slot.player.acknowledgedSequence);
+  }
+
+  /** Combat events since the last call, oldest first, each with its recipients (§5.7). */
+  drainCombatEvents(): OutgoingCombatEvent[] {
+    return this.combat.drainEvents();
   }
 
   /** Records a client's `ackSnapshotTick`, which decides its next baseline. */
@@ -352,47 +302,73 @@ export class Room {
     this.slots.get(playerId)?.baseline.acknowledge(tick, nowMs);
   }
 
-  /** Advances the simulation one tick. */
-  tickOnce(): void {
+  /**
+   * Advances the simulation one tick.
+   *
+   * @param serverTimeMs The server time of this tick — what its shots are
+   *   resolved at and rewound from, on the clock snapshots carry. Defaults to
+   *   the tick's nominal time, for a caller with no clock.
+   */
+  tickOnce(serverTimeMs: number = Math.floor(((this.tickCount + 1) * 1000) / SIM_HZ)): void {
     const started = performance.now();
 
     for (const slot of this.slots.values()) this.advance(slot);
 
     // Synced, never stepped: see `ServerWorld`.
     this.world.syncColliders();
+    this.combat.resolveTick(serverTimeMs, () =>
+      rewindTimeline(this.history.timeline(), serverTimeMs, this.players(), this.combat),
+    );
     this.tickCount += 1;
 
-    this.lastTickMs = performance.now() - started;
-    if (this.lastTickMs > this.worstTickMs) this.worstTickMs = this.lastTickMs;
+    this.stats.tickTook(performance.now() - started);
   }
 
   private advance(slot: Slot): void {
     const command = slot.queue.shift();
     if (command !== undefined) {
-      slot.player.applyCommand(command, SIM_DT);
+      this.apply(slot.player, command);
       slot.starvedTicks = 0;
       slot.idle = false;
       const next = slot.owedTicks > 0 ? slot.queue.shift() : undefined;
       if (next !== undefined) {
         // The second solve must start where the first left the capsule.
         this.world.syncColliders();
-        slot.player.applyCommand(next, SIM_DT);
+        this.apply(slot.player, next);
         slot.owedTicks -= 1;
-        this.catchUpCommands += 1;
+        this.stats.catchUpCommands += 1;
       }
       return;
     }
     // Never sent anything: held where they were landed, with nothing owed.
     if (!slot.receivedInput) return;
     if (slot.starvedTicks >= INPUT_STARVATION_TICKS) {
-      if (!slot.idle) this.idleRuns += 1;
+      if (!slot.idle) this.stats.idleRuns += 1;
       slot.idle = true;
       slot.player.applyIdleTick(SIM_DT);
       return;
     }
     slot.starvedTicks += 1;
     slot.owedTicks = Math.min(slot.owedTicks + 1, INPUT_STARVATION_TICKS);
-    this.heldTicks += 1;
+    this.stats.heldTicks += 1;
+  }
+
+  /** One command: its movement, then its player's weapon, from where it left them. */
+  private apply(player: ServerPlayer, command: InputCommand): void {
+    player.applyCommand(command, SIM_DT, this.combat.isDead(player.playerId));
+    this.combat.onCommand(player.playerId, command, {
+      feet: player.state.position,
+      crouching: player.state.crouching,
+    });
+  }
+
+  /** Places a dead player at a spawn, clear of everyone else. */
+  private respawn(playerId: number): RespawnPlacement | undefined {
+    const player = this.slots.get(playerId)?.player;
+    if (player === undefined) return undefined;
+    const position = this.spawner.respawn(player, this.respawnCursor, this.standing(playerId));
+    this.respawnCursor += 1;
+    return { position, yaw: player.state.yaw };
   }
 
   /** True on the ticks a snapshot is due. */
@@ -413,12 +389,14 @@ export class Room {
    * to anyone else.
    */
   buildSnapshots(serverTimeMs: number, nowMs: number): Map<number, SnapshotMessage> {
-    const current: PlayerSnapshotState[] = [];
-    for (const slot of this.slots.values()) current.push(toWireState(snapshotStateOf(slot.player)));
-    this.history.record(this.tickCount, current);
+    const current = wireStates(this.players(), this.combat);
+    this.history.record(this.tickCount, serverTimeMs, current);
 
     const messages = new Map<number, SnapshotMessage>();
     for (const [playerId, slot] of this.slots) {
+      const self = this.combat.selfState(playerId);
+      // Every player in the room is a combatant from the moment they join.
+      if (self === undefined) continue;
       const baseline = slot.baseline.choose(this.history, current, nowMs);
       if (baseline === null) slot.baseline.sentFull(nowMs);
       messages.set(playerId, {
@@ -428,6 +406,7 @@ export class Room {
         ackInputSequence: slot.player.acknowledgedSequence,
         flags: baseline === null ? SNAPSHOT_FLAG_FULL : 0,
         baselineTick: baseline === null ? 0 : baseline.tick,
+        self,
         entities: baseline === null ? fullEntities(current) : deltaEntities(baseline.states, current),
       });
     }
@@ -435,28 +414,6 @@ export class Room {
   }
 
   recordSnapshotBytes(bytes: number, full: boolean): void {
-    this.snapshotsSent += 1;
-    if (full) {
-      this.fullSnapshotsSent += 1;
-      this.fullSnapshotBytes += bytes;
-    }
-    this.lastSnapshotBytes = bytes;
-    this.totalSnapshotBytes += bytes;
+    this.stats.snapshotSent(bytes, full);
   }
-}
-
-/** A player's replicated state: what a snapshot says about them. */
-function snapshotStateOf(player: ServerPlayer): PlayerSnapshotState {
-  let stateFlags = 0;
-  if (player.state.grounded) stateFlags |= StateFlag.Grounded;
-  if (player.state.crouching) stateFlags |= StateFlag.Crouched;
-  if (player.state.movementState === MovementState.Sprint) stateFlags |= StateFlag.Sprinting;
-  return {
-    playerId: player.playerId,
-    position: player.state.position,
-    velocity: player.state.velocity,
-    yaw: player.state.yaw,
-    pitch: player.pitch,
-    stateFlags,
-  };
 }

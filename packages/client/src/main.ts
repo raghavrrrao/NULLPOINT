@@ -16,6 +16,12 @@ function requireElement(id: string): HTMLElement {
   return element;
 }
 
+function requireChild(parent: HTMLElement, selector: string): HTMLElement {
+  const element = parent.querySelector(selector);
+  if (!(element instanceof HTMLElement)) throw new Error(`missing required element #${parent.id} ${selector}`);
+  return element;
+}
+
 function showFatal(message: string, error: unknown): void {
   const panel = document.getElementById("fatal");
   const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -36,6 +42,20 @@ async function bootstrap(): Promise<void> {
   const netgraph = requireElement("netgraph");
   const netStatus = requireElement("net-status");
   const lookSettings = requireElement("look-settings");
+  const healthRoot = requireElement("health");
+  const deathRoot = requireElement("death-overlay");
+  const health = {
+    root: healthRoot,
+    fill: requireChild(healthRoot, ".fill"),
+    ghost: requireChild(healthRoot, ".ghost"),
+    value: requireChild(healthRoot, ".value"),
+  };
+  const damage = { arcs: requireElement("damage-arcs"), vignette: requireElement("damage-vignette") };
+  const death = {
+    root: deathRoot,
+    killer: requireChild(deathRoot, ".killer"),
+    countdown: requireChild(deathRoot, ".countdown"),
+  };
 
   const params = new URLSearchParams(window.location.search);
   // `?map=` selects a map. Unknown ids fall back to the default rather than
@@ -43,7 +63,7 @@ async function bootstrap(): Promise<void> {
   const map = resolveMap(params.get("map"));
   const session = sessionIfAsked(params, map.id);
   const game = await Game.create(
-    { container, hud, lockOverlay, crosshair, hitMarker, ammo, netgraph, netStatus, lookSettings },
+    { container, hud, lockOverlay, crosshair, hitMarker, ammo, netgraph, netStatus, lookSettings, health, damage, death },
     map,
     session,
   );
@@ -70,6 +90,7 @@ async function bootstrap(): Promise<void> {
         resetTargets: () => game.resetTargets(),
         healPlayer: () => game.healPlayer(),
         damagePlayer: (amount: number) => game.damagePlayer(amount),
+        bodyLandmarks: () => game.bodyLandmarks(),
         dispose: () => game.dispose(),
       },
       configurable: true,

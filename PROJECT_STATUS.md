@@ -1,12 +1,11 @@
 # PROJECT_STATUS.md — NULLPOINT
 
-**Last updated:** 2026-12-21
-**Current phase:** Phase 4 — Networked Movement ✅ **formally complete**
+**Last updated:** 2026-12-22
+**Current phase:** Phase 5 — Combat 🔄 **in progress**, started 2026-12-21 on
+the developer's go-ahead, on branch `feat/phase5-combat`.
+**Previous phase:** Phase 4 — Networked Movement ✅ **formally complete**
 (2026-12-21). The developer accepted it after their two-browser playtest, which
 ticked the two feel criteria and confirmed the four playtest fixes.
-**Next phase:** Phase 5 — Combat, authorised by the developer on 2026-12-21.
-**Previous phase:** Phase 3 — Server Core & Transport ✅ formally complete
-(Sessions A–D, 2026-08-11 to 2026-12-19).
 
 > **Phase naming (Q23, decided 2026-12-19).** The roadmap's **Phases 1–10 are
 > the only phase numbers.** A *session* is a subdivision of a phase, never a
@@ -42,7 +41,7 @@ ticked the two feel criteria and confirmed the four playtest fixes.
 | — | *Interim:* Map 01 — Playable Combat Map | ✅ Complete |
 | 3 | Server Core & Transport — Sessions A, B, C, D | ✅ Complete |
 | 4 | Networked Movement — **first playable multiplayer** | ✅ Complete — accepted by the developer 2026-12-21 |
-| 5 | Combat | ⛔ Not started |
+| 5 | Combat | 🔄 In progress — started 2026-12-21 |
 | 6 | Match Flow | ⛔ Not started |
 | 7 | Firebase Identity & Persistence | ⛔ Not started |
 | 8 | Assets & Content | ⛔ Not started |
@@ -1245,6 +1244,18 @@ client code changed.
 
 ## Phase 4 — Networked Movement ✅ *first playable multiplayer — formally complete 2026-12-21*
 
+*Committed 2026-12-21 as `4207859` on branch `feat/phase4-networked-movement`,
+which was cut from the Phase 3 commit `0d176fa`. Not pushed.* The commit's
+verification ran typecheck, 330 unit and 119 integration tests, the build, `npm
+audit` and the full browser suite. The browser suite surfaced two tests that
+depended on frame rate rather than on the game:
+
+- "stands with its feet on the ground" sampled the landing crossfade.
+- The 420-frame movement soak ran out of its 45 s default at about 10 fps.
+
+Both were fixed without changing an assertion, and every test the full run
+failed or skipped passed when run alone.
+
 **Goal:** Two browsers, one room, both players see each other move smoothly.
 **This is the milestone that proves the project.**
 
@@ -1617,34 +1628,444 @@ frame is 28* after the server was believed to have been restarted.
 
 ---
 
-## Phase 5 — Combat ⛔
+## Phase 5 — Combat 🔄 *in progress, started 2026-12-21*
 
 **Goal:** Shooting that is server-decided and feels fair to the shooter.
 
-**Blocked on:** **Q4** (weapon roster), **Q5** (hitscan vs projectile),
-**Q6** (ammo/reload), **Q7** (health model). None may be assumed.
+**Started** 2026-12-21 on the developer's explicit go-ahead, the same day
+Phase 4 was accepted. Branch `feat/phase5-combat`, cut from the Phase 4 commit
+`4207859` on `feat/phase4-networked-movement`. Neither branch is pushed, and
+Phase 5 is committed only with the developer's approval for each milestone.
 
-**Also to decide here:** whether training targets and the bot become server
-entities. They are client-side today and therefore not authoritative.
+**Decided before starting** (`PROJECT.md` §6, Answered, 2026-12-21): one
+hitscan assault rifle (Q4, Q5) — 30-round magazine, 120 reserve, 700 rounds a
+minute, 2.1 s reload, 120 m range, falloff beyond 40 m; magazine and reserve,
+no pickups (Q6); 100 health, no regeneration or pickups (Q7); head and body hit
+zones, headshots ×2; lag compensation by rewind, at most 300 ms; a 3 s
+server-authoritative respawn (interim, A-13; Q8 stays Phase 6's);
+free-for-all damage and trade kills; bots and training targets single-player
+only; new combat HUD elements only, in the style proposed for Phase 9.
 
 **Scope**
 
-- Message `0x87` defined and specified in `NETWORK_PROTOCOL.md` (version bump).
-- Server-side hitboxes, separate from render meshes.
-- World-state history ring buffer (~1 s) and lag-compensated shot resolution
-  with a clamped rewind bound.
-- Health, damage, death; `health` field (bit 5) activated in `EntityState`.
-- Client-side feedback: muzzle flash, tracer, impact decal, hit marker — all
-  cosmetic, all triggered by server events.
+- Protocol v4, specified first (`NETWORK_PROTOCOL.md` §4.2.2, §4.5, §5.3,
+  §5.7): the `Reload` button, `C_SHOT`, the snapshot's `health` field, weapon
+  flags and self block, `S_COMBAT`.
+- Shared, pure combat modules: hitboxes, shot resolution, lag compensation,
+  the button-to-weapon mapping — run by the server to decide and by the
+  client to predict.
+- Server: the weapon run per applied command, hit registration with rewind,
+  damage, death and respawn, combat events.
+- Client: weapon prediction and reconciliation; remote rifles, muzzle flashes
+  and tracers; reload and death presentation; health, damage-direction, hit,
+  kill and death-countdown HUD.
+- Unchanged: Rapier, the static-only broad phase, movement prediction, the
+  transport, the single-player sandbox.
 
-**Exit criteria**
+**Exit criteria** — the six set in Phase 0, extended with the developer's
+scenarios when the plan was approved (2026-12-21):
 
-- [ ] Hits are resolved **only** on the server. A modified client cannot self-report a hit.
-- [ ] Lag compensation verified: at 150 ms simulated latency, shots that visually connect on the shooter's screen register.
-- [ ] The rewind clamp is enforced and tested at its boundary.
-- [ ] Damage, death and respawn round-trip in a two-browser Playwright test.
-- [ ] Every new message type has round-trip and malformed-input tests.
-- [ ] `NETWORK_PROTOCOL.md` updated, `PROTOCOL_VERSION` bumped, changelog entry written.
+- [x] **1.** Hits are resolved **only** on the server. A modified client cannot report a hit, damage, ammunition or a death.
+- [x] **2.** Fire rate, magazine, reserve and reload are enforced by the server. Holding Fire for 1 s yields at most `ceil(700 / 60)` = 12 shots; an empty magazine fires nothing; no shot fires during a reload.
+- [x] **3.** Player 1 shoots Player 2: Player 2 loses exactly 25 per body hit and 50 per headshot within falloff range, and sees it on the health HUD and a damage-direction indicator. *`multiplayer-combat.spec.ts` "each player's hits land on the other": exactly one hit at its zone's damage, the victim's HUD number and arc; `combat.test.ts` 25/50 per zone. 2026-12-22.*
+- [x] **4.** Player 2 shoots Player 1, with the same results. *The same test, the other way round.*
+- [x] **5.** A wall or full-height cover between them stops every shot; the player behind it takes no damage. *"a wall between them stops every shot" (browser), and all 12 rounds of a second's fire at room level.*
+- [x] **6.** The ammunition and reload state the HUD shows equal the server's, including after a reload and after a respawn. *"ammunition and reload stay in step with the server"; the kill test reads the ammunition HUD after the respawn refill.*
+- [x] **7.** A frozen or suspended tab, a reconnect or a resume duplicates no shot, damage or ammunition. *"a frozen page comes back with no shot, damage or round duplicated" (browser); suspension and reports not carried to a new connection (integration).*
+- [x] **8.** Malformed, oversized, out-of-range and flooding `C_SHOT` and `C_INPUT` traffic is refused with the documented reason; a shot report with no shot behind it is ignored.
+- [x] **9.** Lag compensation verified: at 150 ms simulated latency, a shot on a running target that connects on the shooter's screen registers. The 300 ms rewind clamp is tested at, and 1 ms past, its boundary. *`combatClient.test.ts` (running target, 150 ms behind) and the clamp in `combat.test.ts`; in two real browsers through a 150 ms relay, 9 of 9 aimed taps that connected on the shooter's screen registered (Measured, below).*
+- [x] **10.** Damage, death and the 3 s respawn round-trip in a two-browser Playwright test. *The kill test; measured 2.92–3.09 s from death screen to respawn.*
+- [x] **11.** Every new message type has round-trip and malformed-input tests; `NETWORK_PROTOCOL.md` updated, `PROTOCOL_VERSION` bumped, changelog entry written.
+- [x] **12.** Movement prediction parity is unchanged with combat running: 0 corrections in the 8-player parity test. The one correction expected at each respawn is documented. *`combatClient.test.ts` full room: no unexplained correction, one per respawn elsewhere, at most one per death (`NETWORK_PROTOCOL.md` §5.3).*
+
+Every technical criterion has its evidence (2026-12-22). Phase 5 is still **not
+complete**: it closes only when the developer has played it and accepts it —
+"hits register where I aim" is a judgement no test can make.
+
+### Progress
+
+- **Shared combat modules** — hitboxes (`combat/hitbox.ts`), shot resolution
+  (`combat/shot.ts`), lag compensation (`combat/lagCompensation.ts`) and their
+  constants (`constants/combat.ts`), with `hitbox.test.ts`,
+  `shotResolution.test.ts` and `lagCompensation.test.ts`. The rewind is held to
+  the client's own `EntityInterpolator`: same position, same crouch flag and,
+  since the A-16 measurement, the same facing, at every playback time tried.
+  Four deliberate defects were each caught by a test (no pivot-to-muzzle
+  check, the crosshair ray starting at the camera, no wall check on the
+  reported camera, the shooter not excluded).
+- **Refactors, no behaviour change** — `Room`'s counters and spawn placement
+  moved to `rooms/roomStats.ts` and `rooms/spawner.ts`; `Game.inspect()` and
+  the debug readout to `core/gameInspection.ts`; the network session's public
+  types to `net/sessionTypes.ts` (re-exported, so no importer changed).
+  Checked with the server, parity and session suites and a browser subset.
+- **Protocol v4 in code** — `protocol/constants.ts`, `messages.ts`,
+  `preflight.ts` and `snapshotDelta.ts` (health in the delta contract);
+  `codec.ts` now dispatches to `snapshotCodec.ts`, `combatCodec.ts` and
+  `codecSupport.ts`. `combatProtocol.test.ts` covers every new field and
+  message: round trips, the documented byte layouts and each malformed case.
+  `protocol.test.ts` and `encoderLimits.test.ts` were updated from v3 to v4
+  facts — the version, the Reload bit and `0xF800` mask, the 37-byte header
+  and 35-byte entity — and none of their checks was removed.
+- **Server combat** — `combat/CombatSystem.ts` (health, weapons, reports,
+  death, respawn, events) and `combat/ShotResolver.ts`, driven by `Room`:
+  each applied command runs its player's weapon after its movement, and a
+  tick's shots are resolved once all of its commands are applied, against the
+  players rewound through the snapshot record (`SnapshotHistory` now keeps
+  each entry's server time). Walls come from `ServerWorld.castStaticRay`,
+  which reads the static map only. Dead players' commands are applied with
+  every button released (`sim/command.ts` `releasedCommand`, shared with the
+  client's prediction to come). `C_SHOT` is accepted by `Session` with its
+  own 30/s, 160-burst limit; `GameServer` sends each tick's `S_COMBAT` to
+  exactly the players §5.7 names, ahead of the tick's snapshot.
+- **Server tests** — `tests/integration/combat.test.ts` (room level, on a
+  test range with and without a wall): 25 body / 50 head, a wall stopping all
+  12 rounds of a second's fire, 700 rounds a minute, the empty magazine and
+  the reload, discarded reports, death, blanked dead commands, the 3 s respawn
+  to the tick, a same-tick trade, a moving target hit through the rewind and
+  missed without it, the 300 ms clamp, and a suspension replaying nothing.
+  `combatNet.test.ts` checks the recipients and the ordering over real
+  sockets; `session.test.ts` gained `C_SHOT`'s handshake gate, length,
+  field domains and rate limit. **Negative checks:** seven deliberate defects
+  (no rewind, no clamp, walls ignored, no fire-rate cooldown, dead players
+  moving, no headshot multiplier, a resume keeping the old reports) were each
+  caught by a test, and every file was restored afterwards.
+- **Measured** (at the time; the final figures are under *Final regression*,
+  below) — unit 440/440, integration 135/135, typecheck clean, build
+  passes, browser multiplayer 10/10 on v4. Snapshot bandwidth for 8 players:
+  5.42 KiB/s per client while everyone runs, 6.19 KiB/s for a `FULL`
+  (`NETWORK_PROTOCOL.md` §8.1), with no prediction corrections.
+
+- **Client combat** (`ARCHITECTURE.md` §4.8):
+  - *Weapon prediction.* `net/WeaponPrediction.ts` predicts the weapon from
+    the self block. The local `WeaponSystem` now only presents shots.
+  - *Shot reports.* `core/NetworkCombat.ts` draws each predicted shot's tracer
+    and sends its `C_SHOT` ahead of the input that fires it. It also turns
+    `S_COMBAT` into hit, kill and headshot markers, the health HUD, damage arcs
+    and the death screen with its countdown.
+  - *Event queue.* `net/SessionQueue.ts` bounds combat events while the loop is
+    paused.
+  - *Dead players.* Their movement is predicted released, as the server
+    applies it.
+  - *Remote players.* Each carries the rifle, with muzzle flash and tracer from
+    `SHOT`, aim and reload stances, and a toppled pose at 0 health. The reload
+    and death poses are procedural and interim.
+  - *New HUD.* `ui/HealthHud.ts`, `ui/DamageIndicator.ts` and
+    `ui/DeathOverlay.ts`, in the proposed Phase 9 tokens.
+- **Client tests:**
+  - `tests/integration/combatClient.test.ts` runs the real client modules
+    against the real server. It covers:
+    - a magazine and reload predicted with every shot reported;
+    - a dead player predicted released;
+    - a respawn on each tick of a snapshot interval;
+    - a running target hit at 150 ms behind the server (criterion 9);
+    - a full room of eight sprinting, crouching and firing at each other
+      (criterion 12).
+  - `tests/e2e/multiplayer-combat.spec.ts` runs two browsers against a real
+    server: hits both ways with the health HUD and damage direction, a kill
+    with the death screen and respawn, ammunition through a reload, a wall,
+    and a frozen page.
+  - Unit tests were added for the session's report ordering, the event queue,
+    health interpolation, the Reload bit and the playback clock.
+- **Found and fixed while testing the client half.** Each fix began with a
+  test that failed without it:
+  - *Weapon prediction never replayed.* Its replay needed the acknowledged
+    command's own buttons, and dropped everything when they were missing: at
+    the first snapshot, which acknowledges `0`, and from then on at every one.
+    It only ever adopted the server's past. With no latency that is
+    coincidentally right; with any latency it mispredicted shots, so their
+    reports went unused and they were resolved unrewound. Each command now
+    keeps the buttons it follows.
+  - *Playback clock latched before the first snapshot.* It started from the
+    page's own clock, and it never runs backwards. A page older than the
+    server, for example after the server restarts, therefore drew others
+    frozen ahead of the server, and lag compensation received future view
+    times. This had been latent since Phase 4. Playback now starts with the
+    first snapshot.
+  - *A respawn did not land the player.* A dead player is still grounded, so
+    the spawner's landing was skipped. Also, the capsule's collider was left at
+    the corpse, in the corpse's shape, for the next solve. A respawn on a
+    snapshot tick therefore cost a correction afterwards. Fixed in
+    `ServerPlayer.respawnAt`. `combat.test.ts` gained "stands a respawned
+    player on the floor, as a join does". It catches each half of the fix
+    alone. The client test catches only the two together, as they were found:
+    with either half in place, the landing loop leaves the server's state and
+    collider agreeing before the snapshot goes out, so no client is corrected,
+    and only where the player stands is wrong.
+- **Found in the browser runs, all in the tests.**
+  - *A click could fire a burst.* `clickOnce` pressed and released through
+    two Playwright calls. Once the page stalled between them for 2.85 s, the
+    automatic rifle fired six rounds and killed the target. A click is now
+    pressed and released in one task of the page, through the game's own
+    listeners, so the trigger is down for exactly one tick. The hit test now
+    also requires exactly one hit, at the damage for its zone, instead of
+    accepting 25 or 50.
+  - *Weapon corrections were held to zero even when the room departed.* The
+    test process, which also runs the server, was once starved so badly that
+    the tick loop dropped 32.5 s, with 544 queue overflows. A correction then
+    is the documented contract (`NETWORK_PROTOCOL.md` §5.3), not a fault. The
+    weapon checks now follow Phase 4's rule: at most one correction per
+    departure, which is exactly zero when nothing departs. The failure message
+    reports the departures and the server's dropped time.
+  - *Nothing tested the refill on respawn.* Every victim had a full rifle, so
+    a respawn that refilled nothing would have passed. `combat.test.ts` now
+    spends both counts before the death and checks the refill. The browser
+    test does the same and reads the ammunition HUD after the respawn.
+- **Hit volumes measured on the model (A-16).** Shift+F3 now draws every
+  hittable player's volumes (`render/HitboxView.ts`).
+  - *The measurement.* `tests/e2e/hitbox.spec.ts` measures the drawn
+    character in four poses: standing, aiming, crouched and crouched aiming.
+    It finds the head mesh from the skinned vertices the head bone drives
+    (`character/bodyLandmarks.ts`), not from a joint.
+  - *What it found.* The first sizes put the head over the feet. Standing,
+    the drawn head's centre is 0.15 m ahead of the feet, so a shot from the
+    side at the face could miss. Crouched, it is 0.23 m higher than the head
+    sphere was and 0.32 m ahead, outside every volume: a shot at a crouched
+    player's visible head missed.
+  - *The fix (developer's choice, 2026-12-21).* The head sphere follows the
+    facing. `HITBOX_CONFIG` gains `headForward` (0.15) and
+    `crouchHeadForward` (0.32). The crouched head rises to 1.265 m and the
+    crouched capsule to the chest joint (0.98 m). The rewind blends facing as
+    the client draws it.
+  - *No protocol change.* Facing was already in every snapshot.
+  - *Tests first.* The new unit test, built from the measured head positions,
+    failed before the change ("standing, from the side"). The other new tests:
+    - a rewind-parity check on facing, across ±π;
+    - an integration headshot on a side-on player, standing and crouched;
+    - the Shift+F3 view in one browser and in two.
+  - *Negative checks.* Each of these defects was caught, and each file was
+    restored:
+    - the rewind blending facing the long way;
+    - the rewind not blending facing at all;
+    - the head ignoring facing;
+    - the server dropping the rewound facing;
+    - the old crouched height.
+  - *Values versus wiring.* The integration test aims at wherever the
+    constants place the head, so it checks the wiring, not the values. The
+    values are held by the unit fixtures and by the browser fit test, which
+    measures the drawn model: putting the standing head back over the feet is
+    caught by both (checked 2026-12-22).
+- **Corrected:** the comment on `MAX_REWIND_MS` claimed 300 ms covered a
+  ~400 ms round trip. A shot needs its whole round trip plus the
+  interpolation delay plus a frame and the room's queue, so 300 ms covers
+  roughly 150–180 ms (`ARCHITECTURE.md` §5.5).
+- **Negative checks (client and respawn).** Fourteen deliberate defects were
+  each caught by a test, and every file was restored byte for byte:
+  - dead movement not released;
+  - local states not coalesced across combat events;
+  - combat events unbounded;
+  - the queue's counter left behind;
+  - input sent ahead of its reports;
+  - reports carried to a new connection;
+  - health blended;
+  - Reload never sent;
+  - the server's rewind disabled (caught by the 150 ms test);
+  - the weapon replay discarded (caught at both levels);
+  - playback started before the first snapshot;
+  - a respawn left grounded, so never landed;
+  - a respawn's collider left at the corpse (both caught by the landing test);
+  - a respawn that restores health but not the rifle (caught only by the new
+    refill test).
+
+- **Hit volumes in motion (A-16, 2026-12-22).** The idle measurement left
+  moving poses unchecked. Measured every rAF in the browser, the volumes were
+  10–25 cm off the drawn head while running and sprinting: those clips lower
+  the head and lean further.
+  - *The fix.* A gait (`HitboxGait`: upright, run, sprint) places the head —
+    run 1.555 m and 0.21 m ahead, sprint 1.49 m and 0.27 m — and lowers the
+    capsule's top with it. The gait is the movement state of the speed the
+    player actually **travelled** between the two states a rewind blends
+    (`travelSpeed`), not the commanded velocity: a player sprinting into a
+    wall is drawn upright, and the first version, from velocity, put their
+    head 10–20 cm low. The client's interpolator computes the same speed for
+    the remote it draws, and the rewind no longer reads velocity at all.
+  - *No protocol change*: positions were already in every snapshot.
+  - *Tests first.* Unit fixtures from the measured heads (failed before the
+    values), gait thresholds, rewind parity on gait over a winding path that
+    visits all three gaits, an integration headshot on a sprinting player, and
+    a browser test that samples the run and sprint clips frame by frame.
+  - *Negative checks*, each caught, each file restored: gait from the nearer
+    state's velocity; gait from the commanded velocity; the server dropping
+    the gait (no hit); run and sprint values set back to standing (unit, and
+    the browser: 11.4 cm and 15.9 cm median).
+  - *Measured after the fix* — the head volume's centre against the drawn
+    head mesh's, median (p95), cm: idle 0.8, aimed idle 0.4, walk 2.0, run 1.2
+    (3.7), sprint 1.8 (7.1), aimed strafe 0.7, aimed walk 2.3, backpedal 1.3,
+    running while turning 1.4 (6.9), crouch walk 1.5, crouched aimed walk 1.1,
+    pressed against a wall 0.7–2.0. The body joints stay at least 16 cm
+    inside the capsule throughout. Residuals are under *Known limitations*.
+- **Shift+F3 is development-only (2026-12-22).** The production bundle
+  contained the hit-volume view and its key. Its wireframes draw through walls,
+  so in a player's build it would show where everyone hides. The key is now
+  behind `import.meta.env.DEV`, and the built bundle was inspected: the
+  branch is gone (and, since the F3 change below, so is F3's). The hint no longer lists Shift+F3; the
+  README does, as development-only. No automated test covers a production
+  build — Phase 10's "full suite against a production build" would.
+- **The controls hint covered the health bar (2026-12-22).** Found in the
+  two-browser screenshots: the hint and the Phase 5 health HUD shared the
+  bottom-left corner at every size, and at 960 px the hint also ran under the
+  ammunition. A browser test checks that the hint overlaps neither them nor the
+  crosshair at 1280 × 720 and 960 × 540. It failed first (the hint at y
+  672–708 over the health at 665–696), and the hint now sits above both.
+- **A Phase 4 test updated for Phase 5's rifle.** `multiplayer.spec.ts`
+  required a remote player's arms within 25° of hanging down — written when
+  remote players carried nothing (A-4). They now carry the rifle, at about
+  70° (screenshot-checked), so the test failed. It now requires what it was
+  guarding: no T-pose (each arm under 80°), and the remote's arms within 10° of
+  the local player's own rifle carry, idle and after walking (measured: left
+  70.36° against 70.45°, right 12.79° against 12.87°). The assertion was
+  replaced with a stricter one about the same thing, not loosened.
+- **The victim's own character stayed standing while dead (2026-12-22).**
+  Everyone else saw the body topple (`RemotePlayer`), but the local `Player`
+  had no death state: `Game` blanked the dead player's movement and fire, and
+  the render still drew them standing, rifle raised, behind the death panel.
+  The topple now lives in `character/deathPose.ts`, shared by both, and the
+  local rifle lowers as a remote one does — networked and in the single-player
+  sandbox alike. The browser kill test failed first ("bravo respawned before
+  their own character was seen to fall") and now requires the topple while
+  dead and none after the respawn.
+- **A respawn could land beside the killer (2026-12-22).** Round-robin
+  (`Room.respawnCursor`) only avoided *overlapping* anyone: a killed player
+  could be sent straight back to a spawn 2 m from the player who killed them,
+  every time. Respawns now take the free spawn furthest from the nearest
+  other player (`spawnPlacement.ts` `safestFirst`, server-side; A-13); joins
+  keep round-robin (A-8). Test-first: a room-level test failed at 2.24 m from
+  the killer and now finds the far spawn on two successive deaths; four unit
+  tests cover the ordering. Reversing the sort was caught by both.
+- **The F3 debug panel is development-only (2026-12-22).** It showed only the
+  local player's own state — frame timing, renderer counts, own position and
+  velocity, own ammunition, and the single-player bots and targets — so it
+  leaked nothing about anyone else. But it is a temporary development panel,
+  not the game's HUD, and it opened by default for every player. It now starts
+  shown in `npm run dev` only; in a production build it stays hidden and F3
+  does nothing (the built bundle's F3 handler is `preventDefault` alone). F3
+  also hid only the readout, leaving an empty titled frame: `DebugHud` now
+  owns the whole panel. A smoke test failed first ("Expected: hidden,
+  Received: visible") and passes. F4's netgraph stays for players.
+- **Bundle-size warning, investigated — deferred.** The single JS chunk is
+  3.56 MB (1.31 MB gzip). From its source map: Rapier's compat build, whose
+  WebAssembly is embedded as base64, is 2.79 MB (78 %); three.js 0.46 MB
+  (13 %); all of NULLPOINT's own code about 1 %. The character's PNG
+  textures are ~12 MB, ten times the script download. Today's impact is a
+  local, one-off load. Recommendation: no change now. In Phase 8, KTX2
+  textures remove most of the download. At hosting (Phase 10), split three
+  and Rapier into their own cached chunks (configuration only). Loading
+  Rapier's WebAssembly as a separate file, so it streams and caches, would
+  mean the non-compat package: a dependency change for approval. The warning
+  stays visible; its limit was not raised.
+
+### Final regression (2026-12-22)
+
+- **Typecheck** clean. **Unit** 459/459. **Integration** 145/145. **Build**
+  passes, with the 500 kB chunk warning explained above.
+- **Full browser suite, after every change above**: **158 passed, 1 failed,
+  0 skipped** of 159, 39.6 min, one worker. The failure is map01 "the player
+  can cross the map" (3.24 m of 5 m), the known frame-count test below. All
+  six tests that had timed out in the earlier run passed, untouched: camera
+  look 34–36 s, "an empty magazine prevents firing" 15.6 s, "a full combat
+  loop" 31.4 s, "east stairs" 42 s.
+- **The earlier full run, before these fixes**: 140 passed, 8 failed, 8 did
+  not run, 49.9 min. Every one is accounted for:
+  - *six 45 s timeouts* — camera look "rotates continuously while walking,
+    sprinting, crouching and airborne", "is not inverted, and stays that way
+    after full rotations", "holds the weapon through rotation in every
+    stance"; combat "an empty magazine prevents firing", "a full combat loop
+    runs without console errors"; map01 "the east stairs can be walked and
+    sprinted up". Each passed alone (14–41 s), and all passed in the full run
+    above. The frame rate was compared against the Phase 4 commit in
+    alternating 15 s rounds: idle 11.8/12.0 fps (Phase 4) against 11.6/11.6,
+    walking 9.6/9.8 against 9.5/9.5, the same draw calls. The machine was at
+    99 % CPU, so this is load against tight budgets under SwiftShader, not a
+    Phase 5 cost. No timeout was raised;
+  - *map01 "the player can cross the map"* — the known frame-count failure;
+  - *multiplayer "a remote player idles with their arms at their sides"* —
+    obsolete since remote players carry the rifle; replaced as above;
+  - *the 8 that did not run* — the rest of `multiplayer.spec.ts`, which runs
+    serially, so Playwright skipped everything after the arm test: prediction
+    before acknowledgement, 150 ms with 5 % loss, a misprediction smoothed,
+    the room of 8, a leaver disappearing, a frozen tab, a server restart, a
+    hostile name. All ran and passed afterwards (10/10, then in the full run).
+
+### Measured in two browsers (2026-12-22)
+
+Two real browser pages against the real server on the training map, through a
+relay adding 75 ms each way for "150 ms RTT" (the shooter's link only).
+Measured from the page's own `Date.now()` at the click (pressed and released
+in one task), to the frame a per-frame recorder in each page saw the counter
+change. One machine, one clock. **Every figure is quantised to that page's
+frame, about 90 ms under SwiftShader**, so this is an upper bound for what a
+GPU at 60 fps would show, not a measurement of it.
+
+| | Clean link | 150 ms RTT |
+| --- | --- | --- |
+| Click → round fired (predicted) | 55–98 ms, one 370 ms frame stall | 70–188 ms |
+| Click → hit marker | 131–232 ms | 300–482 ms |
+| Click → victim's health and arc | 91–223 ms | 186–401 ms |
+| Death screen → respawn (victim) | 2995–3021 ms | 2924–3085 ms |
+| Respawn seen by the shooter, after the victim | 174–206 ms | 242–356 ms |
+| Aimed taps on a walking/running target that registered | 8 of 8 | 9 of 9 |
+
+- *Hit registration.* An in-page trigger tapped in the frame the drawn
+  chest was within 15 cm of the crosshair ray (0–14.8 cm measured). Each
+  server HIT was attributed to its tap. Aimed: hip spread (0.038 rad, ~23 cm at
+  6 m) can miss a 28 cm body fairly.
+- *Corrections.* The shooter's movement: 0 in every run. The target's: 1–5,
+  against 7–25 departures logged by the room (≤ 1 per departure, the Phase 4
+  rule). Weapon corrections: 0.
+- *Agreement.* Each player's own health, their HUD and the other's view of
+  them agreed at every check; the predicted ammunition equalled the HUD and
+  the server's shot count equalled the shooter's.
+- *Frame pacing.* 10–12 fps, median 84–101 ms, p95 118–178 ms per page,
+  SwiftShader at 960 × 540. One run fell to 6.5 fps while the relay and the
+  server shared the test process. Not representative of a GPU.
+
+### Presentation review (screenshots, 2026-12-22)
+
+- *Reads clearly:* the health bar and number, the damage arc toward the
+  attacker, the "Eliminated by NAME · Respawning in N" panel, the amber
+  "RELOADING" ammunition and crosshair, the remote rifle and its muzzle
+  flash, the toppled body on both the victim's and the shooter's screens, and
+  the Shift+F3 volumes on a standing, sprinting and crouched player. The HUD
+  corners stay clear of each other at 1920 × 1080, 1280 × 720 and 800 × 450.
+- *Could not be judged from screenshots:* the 180 ms hit marker (a
+  SwiftShader screenshot takes longer; it is verified by its counter), and a
+  remote player's lowered reload stance — the target faced away from the
+  shooter in every capture. Both are in the manual playtest.
+- *Fixed today:* the victim's standing body, the F3 panel and its empty
+  frame, the respawn beside the killer, the hint over the health bar (above).
+- *Unfinished, recorded:*
+  - the death and reload poses are procedural and interim (no clips);
+  - the controls hint is a permanent panel; at 800 × 450 it wraps to two
+    lines across the lower view. Moving it to the pause screen is a Phase 9
+    HUD decision, left for the developer's playtest;
+  - a player standing right behind you fills your view: the camera collides
+    with the map only;
+  - on the training map's single spawn, a respawn still lands 1.2–2.4 m from
+    anyone standing on it — MAP01 has four.
+
+### Known limitations (Phase 5)
+
+- Hit-volume residuals (A-16): an **unaimed strafe** puts the head ~9 cm off
+  its sphere (the head looks toward the camera while the body turns into the
+  run); **idle turning** up to 6 cm; **landing** from a jump 16–18 cm for
+  about 0.2 s; airborne 4–8 cm.
+- A victim can be hit up to 300 ms after reaching cover; past ~150–180 ms
+  round trip, a shooter must lead a moving target (`ARCHITECTURE.md` §5.5).
+- A suspended (frozen-tab) player stays targetable (A-9).
+- Spread is predictable by a modified client (A-14); the server trusts the
+  reported camera within 6 m (A-15).
+- Respawns judge distance, not line of sight, and there is no spawn
+  protection (A-13; Q8, Phase 6).
+- No automated test runs against a production build; the dev-only gating of
+  `__NULLPOINT__`, F3 and Shift+F3 was verified by inspecting the bundle.
+
+**Known, not Phase 5's:** `map01.spec.ts` "the player can cross the map"
+counts frames, not time, and fails on this machine at the Phase 4 commit too
+(3.0–3.9 m travelled against 5 m required, at about 9 fps under SwiftShader;
+3.24 m in the 2026-12-22 full run). It runs a fixed number of frames, and each
+frame advances a capped slice of simulated time, so on a slow renderer the
+player covers less ground. It passed alone in Phase 4's verification. Left
+as it is rather than weakened; rewriting it to wait on time is a test fix for
+the developer to approve.
 
 ---
 
@@ -1715,6 +2136,19 @@ entities. They are client-side today and therefore not authoritative.
 - Playable map(s) with authored collision separate from render geometry.
 - Every third-party asset entered in `ASSET_CREDITS.md` **before** commit.
 
+**Proposed direction — not decided** (recorded 2026-12-21 with the Phase 5
+plan; Q10 and Q11 stay open until the developer answers them). Realistic
+modern, starting with an **industrial** first map: MAP01 "Substation" evolved
+into a decommissioned electrical substation and rail yard in late-afternoon
+light — weathered concrete, galvanised steel, rust, safety markings,
+transformer yards, containers. The layout, its 25 m centre lane and its cover
+heights (1.0, 2.0, 3.2 m) are kept, because the parity, spawn and browser tests
+assert them. Collision stays authored `ArenaBox` proxies in shared code;
+**anything that looks like cover is cover, and nothing that is not may look
+like it**. Later themes, in order: coastal military, modern urban, forest.
+Tooling that would need approval: a KTX2 encoder and a glTF optimiser, as
+development tools only.
+
 **Exit criteria**
 
 - [ ] The pipeline runs from `assets/source/` to `assets/build/` reproducibly.
@@ -1739,6 +2173,16 @@ and reference hardware).
 - HUD, menus, settings (sensitivity, keybindings, quality).
 - Game feel: hit-stop, screen shake, recoil, camera kick.
 - Performance pass against a measured frame budget.
+
+**HUD direction** (proposed 2026-12-21; the full redesign is this phase's).
+Phase 5 builds only the new combat elements — health, damage direction, hit
+and kill confirmation, the death countdown — in this style, so that Phase 9
+restyles the rest to match rather than starting over: CSS custom properties
+(foreground `#E8EEF2`, dim `#8A99A6`, accent `#4FD1C5`, warning `#F2B544`,
+danger `#FF5D5D`, panels `rgba(10,14,18,.55)`), spacing in 4/8/12/16/24 px
+with 24 px safe margins, a condensed sans with tabular numerals for counters,
+short ease-out pops and ~1 s fades, `prefers-reduced-motion` respected. The F3
+debug HUD and F4 netgraph keep their monospace style.
 
 **Exit criteria**
 

@@ -132,28 +132,48 @@ test("two browsers see each other move", async ({ browser }) => {
   expect(unexpectedErrors(bravo)).toEqual([]);
 });
 
-test("a remote player idles with their arms at their sides, and animates as they move", async ({ browser }) => {
+/**
+ * How far a remote player's upper arm may sit from the viewer's own idle carry,
+ * degrees. A T-pose is about 90° from down; the carry is far from it.
+ */
+const CARRY_TOLERANCE_DEGREES = 10;
+/** An arm this far from down, or further, is a T-pose, not a carry. */
+const T_POSE_DEGREES = 80;
+
+test("a remote player idles holding the rifle as the local player does, and animates as they move", async ({ browser }) => {
   const live = await start();
   const alpha = await join("alpha", live.url, browser);
   const bravo = await join("bravo", live.url, browser);
 
   // Bravo's model has loaded on alpha's screen, standing still. The character
-  // is bound in a T-pose; a remote player, who carries no weapon to pose the
-  // arms, used to stand in it.
-  const standing = await untilNet(alpha.page, "bravo's model, idle", (_, net) => {
+  // is bound in a T-pose, and a remote player once stood in it. Since Phase 5
+  // a remote player carries the rifle (A-4 superseded), so the arms are posed
+  // by the same weapon pose as alpha's own: they should match it.
+  const standing = await untilNet(alpha.page, "bravo's model, idle and armed", (_, net) => {
     const remote = remoteNamed(net, "bravo");
-    return remote !== undefined && remote.hasModel && remote.clip === "IDLE" && remote.arms !== null;
+    return remote !== undefined && remote.hasModel && remote.hasRifle && remote.clip === "IDLE" && remote.arms !== null;
   });
-  const arms = requireRemote(standing.net, "bravo").arms;
-  expect(arms?.left).toBeLessThan(25);
-  expect(arms?.right).toBeLessThan(25);
+  const own = (standing.state as unknown as { armAngles: { left: number; right: number } | null }).armAngles;
+  expect(own, "alpha's own arms").not.toBeNull();
+  const expectCarry = (arms: { left: number; right: number } | null, when: string): void => {
+    const measured = `${when}: bravo ${JSON.stringify(arms)}, alpha's own ${JSON.stringify(own)}`;
+    test.info().annotations.push({ type: "arm angles", description: measured });
+    for (const side of ["left", "right"] as const) {
+      const angle = arms?.[side] ?? Number.NaN;
+      expect(angle, `${side} arm not in a T-pose — ${measured}`).toBeLessThan(T_POSE_DEGREES);
+      expect(Math.abs(angle - (own?.[side] ?? Number.NaN)), `${side} arm in the carry — ${measured}`).toBeLessThanOrEqual(
+        CARRY_TOLERANCE_DEGREES,
+      );
+    }
+  };
+  expectCarry(requireRemote(standing.net, "bravo").arms, "idle");
 
   // The animation follows what alpha sees bravo do: a gait, then idle again.
   await bravo.page.keyboard.down("w");
   await untilNet(alpha.page, "bravo's gait", (_, net) => ["WALK", "RUN", "SPRINT"].includes(remoteNamed(net, "bravo")?.clip ?? ""));
   await bravo.page.keyboard.up("w");
   const stopped = await untilNet(alpha.page, "bravo idle again", (_, net) => remoteNamed(net, "bravo")?.clip === "IDLE");
-  expect(requireRemote(stopped.net, "bravo").arms?.left).toBeLessThan(25);
+  expectCarry(requireRemote(stopped.net, "bravo").arms, "idle again");
 
   expect(unexpectedErrors(alpha)).toEqual([]);
   expect(unexpectedErrors(bravo)).toEqual([]);

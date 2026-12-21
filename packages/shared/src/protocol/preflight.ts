@@ -43,6 +43,7 @@ export function preflightClientFrame(bytes: Uint8Array): DecodeResult<ClientMess
     case ClientMessageType.Input:
     case ClientMessageType.Ping:
     case ClientMessageType.Leave:
+    case ClientMessageType.Shot:
       return decodeSuccess(type);
     default: {
       const note = RESERVED_CLIENT_IDS.includes(type) ? " (reserved for a later phase)" : "";
@@ -94,6 +95,9 @@ export function checkClientFrameLength(type: ClientMessageType, bytes: Uint8Arra
       break;
     case ClientMessageType.Leave:
       expected = FIXED_SIZES.leave;
+      break;
+    case ClientMessageType.Shot:
+      expected = FIXED_SIZES.shot;
       break;
   }
 

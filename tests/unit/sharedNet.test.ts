@@ -30,6 +30,7 @@ import {
   sanitizeDisplayName,
   toWireState,
   truncateUtf8,
+  WeaponStateCode,
   type PlayerSnapshotState,
   type SnapshotMessage,
 } from "../../packages/shared/src/index.ts";
@@ -105,6 +106,15 @@ describe("commands: intent → buttons → intent", () => {
     assert.equal(back.speedMultiplier, ASSAULT_RIFLE.aimMoveSpeedMultiplier);
   });
 
+  it("sets Reload only when asked, and the motor ignores it", () => {
+    const intent = createMoveIntent();
+    assert.equal(buttonsFromIntent(intent), 0);
+    assert.equal(buttonsFromIntent(intent, false, true), Button.Reload);
+    assert.equal(buttonsFromIntent(intent, true, true), Button.Fire | Button.Reload);
+    const moved = intentFromCommand(createInputCommand(1, Button.Reload, 0, 0), 1, createMoveIntent());
+    assert.deepEqual(moved, intentFromCommand(createInputCommand(1, 0, 0, 0), 1, createMoveIntent()));
+  });
+
   it("opposite keys cancel, as they do in the client's input", () => {
     const intent = intentFromCommand(
       createInputCommand(1, Button.Forward | Button.Back | Button.Left | Button.Right, 0, 0),
@@ -162,7 +172,7 @@ describe("quantiseCharacterState", () => {
     assert.equal(state.position.y, Math.fround(1 / 3));
     assert.equal(state.velocity.x, Math.fround(Math.PI));
     // Idempotent: a quantised state survives the wire unchanged.
-    const wire = toWireState({ playerId: 1, position: state.position, velocity: state.velocity, yaw: 0, pitch: 0, stateFlags: 0 });
+    const wire = toWireState({ playerId: 1, position: state.position, velocity: state.velocity, yaw: 0, pitch: 0, stateFlags: 0, health: 100 });
     assert.deepEqual(wire.position, state.position);
     assert.deepEqual(wire.velocity, state.velocity);
   });
@@ -176,6 +186,7 @@ function player(id: number, x: number, overrides: Partial<PlayerSnapshotState> =
     yaw: 0,
     pitch: 0,
     stateFlags: StateFlag.Grounded,
+    health: 100,
     ...overrides,
   });
 }
@@ -188,6 +199,15 @@ function message(entities: SnapshotMessage["entities"], baselineTick: number): S
     ackInputSequence: 0,
     flags: baselineTick === 0 ? SNAPSHOT_FLAG_FULL : 0,
     baselineTick,
+    self: {
+    magazine: 30,
+    reserve: 120,
+    weaponState: WeaponStateCode.Idle,
+    cooldown: 0,
+    reloadRemaining: 0,
+    shotCounter: 0,
+    respawnMs: 0,
+  },
     entities,
   };
 }
@@ -241,7 +261,7 @@ describe("RecipientBaseline", () => {
 
   function history(...ticks: number[]): SnapshotHistory {
     const recorded = new SnapshotHistory();
-    for (const tick of ticks) recorded.record(tick, states);
+    for (const tick of ticks) recorded.record(tick, tick * 50, states);
     return recorded;
   }
 

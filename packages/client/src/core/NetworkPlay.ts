@@ -1,14 +1,31 @@
-import { createLogger, buttonsFromIntent, type MoveIntent, type PlayerSnapshotState, type Vec3 } from "@nullpoint/shared";
+import {
+  createLogger,
+  buttonsFromIntent,
+  type CombatEvent,
+  type HitboxPose,
+  type MoveIntent,
+  type PlayerSnapshotState,
+  type SelfState,
+  type Vec3,
+} from "@nullpoint/shared";
 import type * as THREE from "three";
 
 import type { CharacterAsset } from "../character/CharacterAsset.ts";
+import { ImpactEffects } from "../combat/ImpactEffects.ts";
+import type { WeaponSystem } from "../combat/WeaponSystem.ts";
 import type { Player } from "../entities/Player.ts";
 import { RemotePlayer } from "../entities/RemotePlayer.ts";
 import { PlaybackMode } from "../net/Interpolator.ts";
 import { LocalPrediction, LocalStateResult, MotorSimulation } from "../net/LocalPrediction.ts";
 import type { NetworkListener, NetworkSession } from "../net/NetworkSession.ts";
+import type { WeaponPrediction } from "../net/WeaponPrediction.ts";
 import type { PhysicsWorld } from "../physics/PhysicsWorld.ts";
+import type { CombatHud } from "../ui/CombatHud.ts";
+import { DamageIndicator, type DamageIndicatorElements } from "../ui/DamageIndicator.ts";
+import { DeathOverlay, type DeathOverlayElements } from "../ui/DeathOverlay.ts";
+import { HealthHud, type HealthHudElements } from "../ui/HealthHud.ts";
 import { ConnectionBanner, Netgraph } from "../ui/Netgraph.ts";
+import { NetworkCombat } from "./NetworkCombat.ts";
 
 const log = createLogger("netplay");
 
@@ -24,6 +41,15 @@ export interface NetworkPlayOptions {
   readonly onSpawn: (position: Readonly<Vec3>, yaw: number) => void;
   readonly netgraph: HTMLElement;
   readonly banner: HTMLElement;
+  /** The local weapon: presented here, predicted by `prediction`, whose runtime it shows. */
+  readonly weapon: WeaponSystem;
+  readonly prediction: WeaponPrediction;
+  readonly combatHud: CombatHud;
+  readonly hud: {
+    readonly health: HealthHudElements;
+    readonly damage: DamageIndicatorElements;
+    readonly death: DeathOverlayElements;
+  };
 }
 
 /**
@@ -54,6 +80,9 @@ export class NetworkPlay implements NetworkListener {
   private readonly netgraph: Netgraph;
   private readonly banner: ConnectionBanner;
   private readonly playback = { interpolate: 0, extrapolate: 0, hold: 0 };
+  private readonly combat: NetworkCombat;
+  /** Other players' tracers and impacts. */
+  private readonly remoteEffects = new ImpactEffects();
 
   constructor(options: NetworkPlayOptions) {
     this.options = options;
@@ -63,6 +92,20 @@ export class NetworkPlay implements NetworkListener {
     this.prediction = new LocalPrediction(this.simulation);
     this.netgraph = new Netgraph(options.netgraph);
     this.banner = new ConnectionBanner(options.banner);
+    options.scene.add(this.remoteEffects.group);
+    this.combat = new NetworkCombat({
+      session: options.session,
+      physics: options.physics,
+      player: options.player,
+      weapon: options.weapon,
+      prediction: options.prediction,
+      combatHud: options.combatHud,
+      health: new HealthHud(options.hud.health),
+      damage: new DamageIndicator(options.hud.damage, document),
+      death: new DeathOverlay(options.hud.death),
+      effects: this.remoteEffects,
+      remotes: this.remotes,
+    });
     this.session.setListener(this);
     window.addEventListener("keydown", this.onKey);
   }
@@ -72,18 +115,49 @@ export class NetworkPlay implements NetworkListener {
     return this.prediction.spawned;
   }
 
+  /** Dead as of the newest snapshot. */
+  get dead(): boolean {
+    return this.combat.dead;
+  }
+
   beforeTick(): void {
     this.session.pump();
   }
 
-  /** Runs this tick's input as a command and simulates the local player with it. */
-  predict(intent: Readonly<MoveIntent>, fire: boolean, yaw: number, pitch: number, dt: number): void {
-    const command = this.session.nextCommand(buttonsFromIntent(intent, fire), yaw, pitch);
-    this.player.fixedUpdate(this.simulation.intentFor(command), dt);
-    this.prediction.recorded(command);
+  /** Each remote player that can be shot now: drawn, and alive. For the hitbox view. */
+  forEachHittable(visit: (pose: HitboxPose) => void): void {
+    for (const remote of this.remotes.values()) {
+      if (remote.object.visible && !remote.dead) {
+        visit({ feet: remote.position, crouched: remote.crouched, yaw: remote.yaw, gait: remote.gait });
+      }
+    }
   }
 
-  frame(dt: number, nowMs: number): void {
+  /**
+   * Runs this tick's input as a command: simulates the local player with it,
+   * then steps the predicted weapon, drawing and reporting what it fires.
+   *
+   * @param camera The camera's world position, for the shot reports.
+   */
+  predict(
+    intent: Readonly<MoveIntent>,
+    fire: boolean,
+    reload: boolean,
+    yaw: number,
+    pitch: number,
+    dt: number,
+    camera: Readonly<Vec3>,
+  ): void {
+    const command = this.session.nextCommand(buttonsFromIntent(intent, fire, reload), yaw, pitch);
+    this.simulation.dead = this.combat.dead;
+    this.player.fixedUpdate(this.simulation.intentFor(command), dt);
+    this.prediction.recorded(command);
+    // After the movement: a shot leaves from where the command put the player.
+    this.combat.predict(command, camera);
+  }
+
+  /** @param cameraYaw For the damage indicator. */
+  frame(dt: number, nowMs: number, cameraYaw: number): void {
     this.session.flush();
 
     this.playback.interpolate = 0;
@@ -97,6 +171,8 @@ export class NetworkPlay implements NetworkListener {
       else if (remote.playbackMode === PlaybackMode.Extrapolate) this.playback.extrapolate += 1;
       else this.playback.hold += 1;
     }
+    this.combat.frame(dt, time, cameraYaw);
+    this.remoteEffects.update(dt);
 
     const net = this.session.diagnostics();
     this.banner.update(net);
@@ -116,6 +192,8 @@ export class NetworkPlay implements NetworkListener {
   onSessionStart(playerId: number): void {
     log.info(`session started as player ${playerId}`);
     this.prediction.sessionStarted();
+    this.combat.sessionStarted();
+    this.simulation.dead = false;
     this.clearRemotes();
   }
 
@@ -140,7 +218,11 @@ export class NetworkPlay implements NetworkListener {
     this.remotes.delete(playerId);
   }
 
-  onLocalState(ack: number, state: PlayerSnapshotState): void {
+  onLocalState(ack: number, state: PlayerSnapshotState, self: SelfState): void {
+    // The weapon first: it says whether the commands since `ack` ran dead,
+    // which the movement replay must know.
+    this.combat.localState(ack, state, self);
+    this.simulation.dead = this.combat.dead;
     const result = this.prediction.localState(ack, state);
     switch (result) {
       case LocalStateResult.Spawned:
@@ -159,6 +241,10 @@ export class NetworkPlay implements NetworkListener {
     }
   }
 
+  onCombat(event: CombatEvent): void {
+    this.combat.event(event);
+  }
+
   /** Read-only view for the development hooks. */
   inspect(): Record<string, unknown> {
     const net = this.session.diagnostics();
@@ -168,6 +254,7 @@ export class NetworkPlay implements NetworkListener {
       prediction: this.prediction.stats,
       correctionOffset: this.player.correctionOffsetLength,
       playback: { ...this.playback },
+      combat: this.combat.inspect(),
       netgraphVisible: this.netgraph.visible,
       netgraphText: this.options.netgraph.textContent,
       bannerText: this.options.banner.hidden ? "" : this.options.banner.textContent,
@@ -176,11 +263,18 @@ export class NetworkPlay implements NetworkListener {
         name: remote.displayName,
         visible: remote.object.visible,
         position: { ...remote.position },
+        yaw: remote.yaw,
         mode: remote.playbackMode,
         movementState: remote.movementState,
         hasModel: remote.hasModel,
         clip: remote.animationClip,
         arms: remote.armAnglesFromDown(),
+        health: remote.health,
+        dead: remote.dead,
+        aiming: remote.aiming,
+        reloading: remote.reloading,
+        hasRifle: remote.hasRifle,
+        shotsShown: remote.shotsShown,
       })),
     };
   }
@@ -189,6 +283,8 @@ export class NetworkPlay implements NetworkListener {
     window.removeEventListener("keydown", this.onKey);
     this.session.stop();
     this.clearRemotes();
+    this.remoteEffects.group.removeFromParent();
+    this.remoteEffects.dispose();
   }
 
   private clearRemotes(): void {

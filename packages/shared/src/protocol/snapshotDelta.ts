@@ -18,7 +18,7 @@ import { EntityField, IMPLEMENTED_ENTITY_FIELDS, SNAPSHOT_FLAG_FULL } from "./co
 import type { EntityState, SnapshotMessage } from "./messages.ts";
 import { decodePitch, decodeYaw, encodePitch, encodeYaw } from "./quantise.ts";
 
-/** One player with every v1/v2 field present. */
+/** One player with every v4 field present. */
 export interface PlayerSnapshotState {
   readonly playerId: number;
   readonly position: Readonly<Vec3>;
@@ -28,6 +28,8 @@ export interface PlayerSnapshotState {
   /** Radians. */
   readonly pitch: number;
   readonly stateFlags: number;
+  /** 0–100; 0 is dead. A whole number, so its wire form is itself. */
+  readonly health: number;
 }
 
 /** Players by id, as of one snapshot tick. */
@@ -45,6 +47,7 @@ export function toWireState(state: PlayerSnapshotState): PlayerSnapshotState {
     yaw: decodeYaw(encodeYaw(state.yaw)),
     pitch: decodePitch(encodePitch(state.pitch)),
     stateFlags: state.stateFlags,
+    health: state.health,
   };
 }
 
@@ -60,6 +63,7 @@ export function changedFields(baseline: PlayerSnapshotState, current: PlayerSnap
   if (encodeYaw(baseline.yaw) !== encodeYaw(current.yaw)) mask |= EntityField.Yaw;
   if (encodePitch(baseline.pitch) !== encodePitch(current.pitch)) mask |= EntityField.Pitch;
   if (baseline.stateFlags !== current.stateFlags) mask |= EntityField.StateFlags;
+  if (baseline.health !== current.health) mask |= EntityField.Health;
   return mask;
 }
 
@@ -73,12 +77,14 @@ function entityWith(state: PlayerSnapshotState, mask: number): EntityState {
     yaw?: number;
     pitch?: number;
     stateFlags?: number;
+    health?: number;
   } = { playerId: state.playerId, fieldMask: mask };
   if ((mask & EntityField.Position) !== 0) entity.position = { ...state.position };
   if ((mask & EntityField.Velocity) !== 0) entity.velocity = { ...state.velocity };
   if ((mask & EntityField.Yaw) !== 0) entity.yaw = state.yaw;
   if ((mask & EntityField.Pitch) !== 0) entity.pitch = state.pitch;
   if ((mask & EntityField.StateFlags) !== 0) entity.stateFlags = state.stateFlags;
+  if ((mask & EntityField.Health) !== 0) entity.health = state.health;
   return entity;
 }
 
@@ -145,16 +151,18 @@ export function reconstructSnapshot(
     const yaw = (mask & EntityField.Yaw) !== 0 ? entity.yaw : before?.yaw;
     const pitch = (mask & EntityField.Pitch) !== 0 ? entity.pitch : before?.pitch;
     const stateFlags = (mask & EntityField.StateFlags) !== 0 ? entity.stateFlags : before?.stateFlags;
+    const health = (mask & EntityField.Health) !== 0 ? entity.health : before?.health;
     if (
       position === undefined ||
       velocity === undefined ||
       yaw === undefined ||
       pitch === undefined ||
-      stateFlags === undefined
+      stateFlags === undefined ||
+      health === undefined
     ) {
       return { ok: false, reason: "incomplete-entity" };
     }
-    states.set(entity.playerId, { playerId: entity.playerId, position, velocity, yaw, pitch, stateFlags });
+    states.set(entity.playerId, { playerId: entity.playerId, position, velocity, yaw, pitch, stateFlags, health });
   }
   return { ok: true, states };
 }

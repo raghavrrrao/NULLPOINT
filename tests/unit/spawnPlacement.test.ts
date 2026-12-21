@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { SpawnPoint, Vec3 } from "../../packages/shared/src/index.ts";
-import { placeSpawn } from "../../packages/server/src/rooms/spawnPlacement.ts";
+import { placeSpawn, safestFirst } from "../../packages/server/src/rooms/spawnPlacement.ts";
 
 /** Interim spawn placement (`PROJECT.md` §6, Assumption A-8): never inside anyone. */
 
@@ -53,5 +53,33 @@ describe("placeSpawn", () => {
 
   it("refuses a map without spawn points", () => {
     assert.throws(() => placeSpawn([], 0, () => true));
+  });
+});
+
+describe("safestFirst (respawns)", () => {
+  const four: SpawnPoint[] = [
+    { id: "w", position: { x: -20, y: 0, z: 0 }, yaw: 0, cover: "none" },
+    { id: "n", position: { x: 0, y: 0, z: -20 }, yaw: 0, cover: "none" },
+    { id: "e", position: { x: 20, y: 0, z: 0 }, yaw: 0, cover: "none" },
+    { id: "s", position: { x: 0, y: 0, z: 20 }, yaw: 0, cover: "none" },
+  ];
+  const ids = (spawns: readonly SpawnPoint[]): string[] => spawns.map((spawn) => spawn.id);
+
+  it("orders spawn points by the distance to the nearest opponent, furthest first", () => {
+    // One opponent at the west spawn: east is furthest, west last.
+    assert.deepEqual(ids(safestFirst(four, 0, [{ x: -19, y: 0, z: 0 }])), ["e", "n", "s", "w"]);
+  });
+
+  it("judges a spawn point by its nearest opponent, not the average", () => {
+    // By average distance west would be worst (21 m against east's 32); by the
+    // nearest opponent east is, with one 1 m away.
+    const opponents = [{ x: -15, y: 0, z: 0 }, { x: 19, y: 0, z: 0 }, { x: -40, y: 0, z: 0 }];
+    assert.deepEqual(ids(safestFirst(four, 0, opponents)).at(-1), "e");
+    assert.deepEqual(ids(safestFirst(four, 0, opponents)).slice(0, 2).sort(), ["n", "s"]);
+  });
+
+  it("keeps the round-robin order, from the cursor, between equally safe points and with nobody about", () => {
+    assert.deepEqual(ids(safestFirst(four, 2, [])), ["e", "s", "w", "n"]);
+    assert.deepEqual(ids(safestFirst(four, 1, [{ x: 0, y: 0, z: 0 }])), ["n", "e", "s", "w"]);
   });
 });

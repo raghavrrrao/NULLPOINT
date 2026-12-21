@@ -10,6 +10,7 @@ import {
   idleIntent,
   intentFromCommand,
   placeCharacter,
+  releasedCommand,
   type CharacterSimState,
   type InputCommand,
   type SpawnPoint,
@@ -87,9 +88,12 @@ export class ServerPlayer {
    * The command's yaw and pitch are taken as the player's look direction — a
    * client is trusted to say where it is *looking*, because looking is not a
    * gameplay outcome. It is never trusted about where it *is*.
+   *
+   * A dead player's command is applied with every button released (§4.2.2):
+   * it is still acknowledged, and only its look direction is taken.
    */
-  applyCommand(command: InputCommand, dt: number): void {
-    intentFromCommand(command, AIM_SPEED_MULTIPLIER, this.intent);
+  applyCommand(command: InputCommand, dt: number, dead = false): void {
+    intentFromCommand(dead ? releasedCommand(command) : command, AIM_SPEED_MULTIPLIER, this.intent);
     this.aimPitch = command.pitch;
     advanceCharacter(this.state, this.intent, dt, this.physics, this.scratch);
     this.lastAppliedSequence = command.sequence;
@@ -101,7 +105,15 @@ export class ServerPlayer {
     advanceCharacter(this.state, this.intent, dt, this.physics, this.scratch);
   }
 
-  /** Teleports to a spawn and clears momentum. Used on join and respawn. */
+  /**
+   * Teleports to a spawn and clears momentum. Used on join and respawn.
+   *
+   * The player arrives as a new one does: standing on nothing until the
+   * spawner lands them, so that what the first snapshot shows is where they
+   * stand. The collider is brought along at once, because the controller solves
+   * from the collider, not the body — a respawn comes after the tick's sync, and
+   * the next solve would otherwise start from the corpse, in the corpse's shape.
+   */
   respawnAt(spawn: SpawnPoint): void {
     this.state.position.x = spawn.position.x;
     this.state.position.y = spawn.position.y;
@@ -110,9 +122,11 @@ export class ServerPlayer {
     this.state.velocity.y = 0;
     this.state.velocity.z = 0;
     this.state.yaw = spawn.yaw;
+    this.state.grounded = false;
     this.state.crouching = false;
     this.state.movementState = MovementState.Idle;
     placeCharacter(this.state, this.physics, this.scratch);
+    this.world.syncColliders();
   }
 
   dispose(): void {

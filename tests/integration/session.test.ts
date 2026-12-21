@@ -86,6 +86,8 @@ function newSession(nowMs = 0): { session: Session; left: ReasonCode[] } {
 const hello = (token = "dev-token"): Uint8Array =>
   encodeClientMessage({ type: ClientMessageType.Hello, protocolVersion: PROTOCOL_VERSION, idToken: token });
 const ping = (t = 1): Uint8Array => encodeClientMessage({ type: ClientMessageType.Ping, clientTimeMs: t });
+const shot = (sequence = 1, shotIndex = 0, cameraOffset = { x: 0.5, y: 0.2, z: 3.5 }): Uint8Array =>
+  encodeClientMessage({ type: ClientMessageType.Shot, sequence, shotIndex, viewTimeMs: 1000, cameraOffset });
 const input = (sequence: number, buttons = 0): Uint8Array =>
   encodeClientMessage({
     type: ClientMessageType.Input,
@@ -144,6 +146,13 @@ describe("preflight checks (§6 steps 2–4, 6)", () => {
       },
       { type: ClientMessageType.Ping, clientTimeMs: 7 },
       { type: ClientMessageType.Leave },
+      {
+        type: ClientMessageType.Shot,
+        sequence: 3,
+        shotIndex: 1,
+        viewTimeMs: 2000,
+        cameraOffset: { x: 0.5, y: 0.2, z: 3.5 },
+      },
     ];
     for (const message of messages) {
       const bytes = encodeClientMessage(message);
@@ -153,7 +162,7 @@ describe("preflight checks (§6 steps 2–4, 6)", () => {
   });
 
   it("rejects a length one byte short or long for every type", () => {
-    for (const bytes of [hello("ab"), input(1), ping(), new Uint8Array([ClientMessageType.Leave])]) {
+    for (const bytes of [hello("ab"), input(1), ping(), new Uint8Array([ClientMessageType.Leave]), shot()]) {
       const type = bytes[0] as ClientMessageType;
       const short = bytes.subarray(0, bytes.length - 1);
       const long = new Uint8Array(bytes.length + 1);
@@ -306,6 +315,55 @@ describe("rate limits (§6.1), on injected time", () => {
     const session = identified(10_000);
     for (let i = 0; i < 24; i++) session.handleFrame(ping(i), 10_000, 0);
     assert.equal(closeReason(session.handleFrame(ping(24), 0, 0)), ReasonCode.RateLimited);
+  });
+});
+
+describe("C_SHOT (v4, §4.5)", () => {
+  it("is taken only after the handshake, as aim and nothing more", () => {
+    const { session } = newSession();
+    assert.equal(closeReason(session.handleFrame(shot(), 0, 0)), ReasonCode.ProtocolError);
+
+    const joined = identified();
+    const before = room.combatDiagnostics;
+    assert.equal(joined.handleFrame(shot(5), 0, 0).close, undefined);
+    // A report fires nothing: only an applied command can.
+    assert.equal(room.combatDiagnostics.shotsFired, before.shotsFired);
+  });
+
+  it("refuses a report one byte short or long", () => {
+    for (const frame of [shot().subarray(0, 15), new Uint8Array([...shot(), 0])]) {
+      assert.equal(closeReason(identified().handleFrame(frame, 0, 0)), ReasonCode.BadLength, `length ${frame.length}`);
+    }
+  });
+
+  it("refuses a shot index over 3 and a camera over 6 m from the pivot", () => {
+    assert.equal(closeReason(identified().handleFrame(shot(1, 3), 0, 0)), undefined);
+    assert.equal(closeReason(identified().handleFrame(shot(1, 4), 0, 0)), ReasonCode.InvalidField);
+    assert.equal(closeReason(identified().handleFrame(shot(1, 0, { x: 0, y: 0, z: 6 }), 0, 0)), undefined);
+    assert.equal(
+      closeReason(identified().handleFrame(shot(1, 0, { x: 0, y: 0, z: 6.001 }), 0, 0)),
+      ReasonCode.InvalidField,
+    );
+  });
+
+  it("allows a burst of 160 and refuses the 161st", () => {
+    const session = identified();
+    for (let i = 1; i <= 160; i++) assert.equal(session.handleFrame(shot(i), 0, 0).close, undefined, `report ${i}`);
+    assert.equal(closeReason(session.handleFrame(shot(161), 0, 0)), ReasonCode.RateLimited);
+  });
+
+  it("sustains the rifle's 700 rounds a minute for a minute, and refuses 60 a second", () => {
+    const steady = identified();
+    for (let i = 1; i <= 700; i++) {
+      assert.equal(steady.handleFrame(shot(i), Math.floor((i * 60_000) / 700), 0).close, undefined, `report ${i}`);
+    }
+    const flood = identified();
+    let refusedAt = -1;
+    for (let i = 1; i <= 3600 && refusedAt < 0; i++) {
+      if (flood.handleFrame(shot(i), Math.floor((i * 1000) / 60), 0).close !== undefined) refusedAt = i;
+    }
+    // The 30/s excess spends the 160-token burst in about 5 s.
+    assert.ok(refusedAt > 160 && refusedAt < 60 * 10, `refused at report ${refusedAt}`);
   });
 });
 

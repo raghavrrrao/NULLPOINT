@@ -18,6 +18,12 @@
         --hud-fg: #d7e2ea;
         --hud-dim: #7c8b98;
         --hud-accent: #4fd1c5;
+        /* Combat HUD tokens (Phase 5; the rest of the HUD moves to them in Phase 9). */
+        --hud-strong: #e8eef2;
+        --hud-muted: #8a99a6;
+        --hud-warn: #f2b544;
+        --hud-danger: #ff5d5d;
+        --hud-panel: rgba(10, 14, 18, 0.55);
       }
 
       * {
@@ -81,7 +87,8 @@
 
       #controls-hint {
         position: absolute;
-        bottom: 12px;
+        /* Above the health bar and the ammunition, which hold the bottom corners. */
+        bottom: 68px;
         left: 12px;
         padding: 8px 12px;
         background: rgba(8, 11, 15, 0.72);
@@ -170,6 +177,124 @@
 
       #ammo.empty { color: #e06a6a; }
       #ammo.reloading { color: #d8b45c; font-size: 18px; }
+
+      /* ---- Combat HUD (Phase 5): networked play only ---- */
+      #health {
+        position: absolute;
+        left: 24px;
+        bottom: 24px;
+        display: grid;
+        grid-template-columns: 220px auto;
+        align-items: center;
+        gap: 12px;
+        pointer-events: none;
+        user-select: none;
+      }
+
+      #health[hidden],
+      #death-overlay[hidden] {
+        display: none;
+      }
+
+      #health .bar {
+        position: relative;
+        height: 10px;
+        background: var(--hud-panel);
+        border: 1px solid rgba(232, 238, 242, 0.18);
+        border-radius: 2px;
+        overflow: hidden;
+      }
+
+      #health .ghost,
+      #health .fill {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+      }
+
+      #health .ghost { background: rgba(255, 93, 93, 0.55); }
+      #health .fill { background: var(--hud-strong); transition: width 120ms ease-out; }
+
+      #health .value {
+        min-width: 3ch;
+        color: var(--hud-strong);
+        font-size: 26px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+      }
+
+      #health.low .fill { background: var(--hud-danger); }
+      #health.low .value { color: var(--hud-danger); }
+      #health.low .bar { animation: health-pulse 0.9s ease-in-out infinite; }
+
+      @keyframes health-pulse {
+        50% { box-shadow: 0 0 10px rgba(255, 93, 93, 0.7); }
+      }
+
+      /* Arcs pivot on the crosshair; 0 rad points up, i.e. straight ahead. */
+      #damage-arcs {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 0;
+        height: 0;
+        pointer-events: none;
+      }
+
+      .damage-arc {
+        position: absolute;
+        left: -64px;
+        top: -64px;
+        width: 128px;
+        height: 128px;
+        border: 4px solid transparent;
+        border-top-color: var(--hud-danger);
+        border-radius: 50%;
+        filter: drop-shadow(0 0 4px rgba(255, 93, 93, 0.8));
+      }
+
+      #damage-vignette {
+        position: absolute;
+        inset: 0;
+        background: radial-gradient(ellipse at center, transparent 55%, rgba(255, 40, 40, 0.55) 100%);
+        pointer-events: none;
+      }
+
+      #death-overlay {
+        position: absolute;
+        left: 50%;
+        top: 28%;
+        transform: translateX(-50%);
+        padding: 14px 26px;
+        background: var(--hud-panel);
+        border: 1px solid rgba(255, 93, 93, 0.45);
+        border-radius: 4px;
+        text-align: center;
+        pointer-events: none;
+        user-select: none;
+      }
+
+      #death-overlay .killer {
+        color: var(--hud-strong);
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+
+      #death-overlay .countdown {
+        margin-top: 6px;
+        color: var(--hud-muted);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #health .fill { transition: none; }
+        #health.low .bar { animation: none; }
+      }
 
       /* ---- Click-to-play overlay ---- */
       #lock-overlay {
@@ -294,7 +419,7 @@
       <div id="controls-hint" data-testid="controls-hint">
         WASD move &nbsp;·&nbsp; Mouse look &nbsp;·&nbsp; LMB fire &nbsp;·&nbsp; RMB aim &nbsp;·&nbsp;
         R reload &nbsp;·&nbsp; Shift sprint &nbsp;·&nbsp; Alt walk &nbsp;·&nbsp; Space jump &nbsp;·&nbsp;
-        Ctrl/C crouch &nbsp;·&nbsp; F3 debug &nbsp;·&nbsp; F4 netgraph &nbsp;·&nbsp; Esc release cursor
+        Ctrl/C crouch &nbsp;·&nbsp; F4 netgraph &nbsp;·&nbsp; Esc release cursor
       </div>
       <div id="crosshair" data-testid="crosshair">
         <span class="v up"></span>
@@ -305,6 +430,16 @@
       </div>
       <div id="hit-marker" data-testid="hit-marker">&#10005;</div>
       <div id="ammo" data-testid="ammo">30 / 120</div>
+      <div id="damage-vignette" data-testid="damage-vignette"></div>
+      <div id="damage-arcs" data-testid="damage-arcs"></div>
+      <div id="health" data-testid="health" hidden>
+        <div class="bar"><div class="ghost"></div><div class="fill"></div></div>
+        <span class="value" data-testid="health-value">100</span>
+      </div>
+      <div id="death-overlay" data-testid="death-overlay" hidden>
+        <p class="killer" data-testid="death-killer"></p>
+        <p class="countdown" data-testid="death-countdown"></p>
+      </div>
       <div id="lock-overlay" data-testid="lock-overlay">
         <h1>NULLPOINT</h1>
         <p>Click to play</p>

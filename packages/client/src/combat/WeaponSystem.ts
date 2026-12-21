@@ -21,6 +21,7 @@ import {
   type WeaponDefinition,
   type WeaponInput,
   type WeaponRuntime,
+  type WeaponTickResult,
 } from "@nullpoint/shared";
 
 import { GameSound, type AudioSystem } from "../audio/AudioSystem.ts";
@@ -49,6 +50,11 @@ export interface WeaponSystemOptions {
   readonly definition?: WeaponDefinition;
   /** Seed for spread and recoil variation. Fixed so runs are reproducible. */
   readonly seed?: number;
+  /**
+   * The weapon state to show. In networked play it is the predicted weapon's
+   * (`WeaponPrediction`), and this class only presents it: see {@link WeaponSystem.presentShot}.
+   */
+  readonly runtime?: WeaponRuntime;
 }
 
 /**
@@ -123,7 +129,7 @@ export class WeaponSystem {
     this.ignoreCollider = options.ignoreCollider;
     this.definition = options.definition ?? ASSAULT_RIFLE;
 
-    this.runtime = createWeaponRuntime(this.definition);
+    this.runtime = options.runtime ?? createWeaponRuntime(this.definition);
     this.recoil = createRecoilState();
     this.random = createRandom(options.seed ?? 0x5eed);
 
@@ -188,22 +194,55 @@ export class WeaponSystem {
     this.weaponInput.reloadPressed = reloadPressed;
     this.weaponInput.aimHeld = aimHeld;
 
-    recoverRecoil(this.recoil, this.definition.recoil, dt);
-    this.kickBack = Math.max(0, this.kickBack - dt * 6);
+    this.settle(dt);
 
     // Resolve what the crosshair is over before firing, so the HUD can name it
     // even when the trigger is not down.
     this.resolveAimPoint(cameraPosition, cameraDirection);
 
     const result = stepWeapon(this.runtime, this.weaponInput, dt, this.definition);
-
-    if (result.reloadStarted) this.audio.play(GameSound.ReloadStart);
-    if (result.reloadCompleted) this.audio.play(GameSound.ReloadEnd);
-    if (result.dryFired) this.audio.play(GameSound.WeaponDryFire);
-
+    this.playStepSounds(result);
     for (let i = 0; i < result.shotsFired; i++) {
       this.resolveShot();
     }
+  }
+
+  /** Recoil and kick recover. Once per fixed tick, whoever steps the weapon. */
+  settle(dt: number): void {
+    recoverRecoil(this.recoil, this.definition.recoil, dt);
+    this.kickBack = Math.max(0, this.kickBack - dt * 6);
+  }
+
+  playStepSounds(result: Readonly<WeaponTickResult>): void {
+    if (result.reloadStarted) this.audio.play(GameSound.ReloadStart);
+    if (result.reloadCompleted) this.audio.play(GameSound.ReloadEnd);
+    if (result.dryFired) this.audio.play(GameSound.WeaponDryFire);
+  }
+
+  /**
+   * Draws one predicted shot in networked play: flash, kick, recoil, sound, and
+   * a tracer from the rifle to where the shot is predicted to stop. Whether it
+   * hit anyone is the server's to say, so nothing is damaged and no marker
+   * shows; `impactNormal` marks the map where it struck, `null` for none.
+   */
+  presentShot(end: Readonly<Vec3>, impactNormal: Readonly<Vec3> | null): void {
+    this.model.muzzle.getWorldPosition(this.muzzleWorld);
+    this.fireFeedback();
+    this.effects.spawnTracer(this.muzzleWorld, end);
+    if (impactNormal !== null) this.effects.spawnImpact(end, impactNormal, false);
+    this.lastShot.hit = impactNormal !== null;
+    this.lastShot.onTarget = false;
+    this.lastShot.targetId = "";
+    this.lastShot.damage = 0;
+    this.lastShot.killed = false;
+    this.lastShot.distance = Math.hypot(end.x - this.muzzleWorld.x, end.y - this.muzzleWorld.y, end.z - this.muzzleWorld.z);
+  }
+
+  private fireFeedback(): void {
+    this.muzzleFlash.trigger(this.definition.muzzleFlashSeconds);
+    this.kickBack = 1;
+    applyShotRecoil(this.recoil, this.definition.recoil, this.random);
+    this.audio.play(GameSound.WeaponFire);
   }
 
   /**
@@ -291,10 +330,7 @@ export class WeaponSystem {
       this.ignoreCollider,
     );
 
-    this.muzzleFlash.trigger(this.definition.muzzleFlashSeconds);
-    this.kickBack = 1;
-    applyShotRecoil(this.recoil, this.definition.recoil, this.random);
-    this.audio.play(GameSound.WeaponFire);
+    this.fireFeedback();
 
     this.lastShot.hit = hit !== null;
     this.lastShot.onTarget = false;

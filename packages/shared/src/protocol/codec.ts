@@ -1,8 +1,6 @@
 import {
   BUTTON_RESERVED_MASK,
   ClientMessageType,
-  ENTITY_FIELD_RESERVED_MASK,
-  EntityField,
   FIXED_SIZES,
   HELLO_MIN_BYTES,
   INPUT_COMMAND_BYTES,
@@ -14,22 +12,25 @@ import {
   RESUME_TOKEN_BYTES,
   RESERVED_SERVER_IDS,
   ReasonCode,
-  SNAPSHOT_FLAG_RESERVED_MASK,
-  STATE_FLAG_RESERVED_MASK,
   ServerMessageType,
   VERSION_PREFIX_BYTES,
   WELCOME_FLAG_RESERVED_MASK,
   WELCOME_MIN_BYTES,
 } from "./constants.ts";
-import { ByteReader, ByteWriter, ReadOverrunError } from "./cursor.ts";
-import { decodeFailure, decodeSuccess, type ClientMessage, type DecodeResult, type EntityState, type ServerMessage } from "./messages.ts";
-import { decodePitch, decodeYaw, encodePitch, encodeYaw } from "./quantise.ts";
+import { decodeCombat, decodeShotReport, writeCombat, writeShotReport } from "./combatCodec.ts";
+import { decodeFixed, failFromThrow, finishFrame, quantisedPitch, quantisedYaw } from "./codecSupport.ts";
+import { ByteReader, ByteWriter } from "./cursor.ts";
+import { decodeFailure, decodeSuccess, type ClientMessage, type DecodeResult, type ServerMessage } from "./messages.ts";
+import { decodePitch, decodeYaw } from "./quantise.ts";
+import { decodeSnapshot, writeSnapshot } from "./snapshotCodec.ts";
 
 /** The "no token" value of `C_HELLO.resumeToken`. */
 const NO_RESUME_TOKEN = new Uint8Array(RESUME_TOKEN_BYTES);
 
 /**
- * Protocol v3 encode/decode.
+ * Protocol v4 encode/decode. Snapshots (`snapshotCodec.ts`) and the combat
+ * messages (`combatCodec.ts`) are written and read in their own modules; this
+ * one dispatches, and holds everything else.
  *
  * Decoding **never throws**. §6 requires a clean close with a reason code for
  * every malformed frame and forbids throwing out of the read path, so every
@@ -50,36 +51,6 @@ const NO_RESUME_TOKEN = new Uint8Array(RESUME_TOKEN_BYTES);
  * wire. Domain rules (reserved bits, sequence order) are left to the decoder,
  * so a test can still build a violating frame deliberately.
  */
-
-/** A frame the receiver would refuse at §6 step 2 is never produced. */
-function finishFrame(writer: ByteWriter): Uint8Array {
-  if (writer.length > MAX_FRAME_BYTES) {
-    throw new RangeError(`encoded frame of ${writer.length} bytes exceeds MAX_FRAME_BYTES (${MAX_FRAME_BYTES})`);
-  }
-  return writer.finish();
-}
-
-/** The mask claims a field, so its value must be present. */
-function required<T>(value: T | undefined, field: string, playerId: number): T {
-  if (value === undefined) {
-    throw new RangeError(`entity ${playerId}: fieldMask sets ${field} but no value was given`);
-  }
-  return value;
-}
-
-/**
- * Angles are checked before quantising: `encodeYaw(NaN)` would otherwise come
- * out as a valid-looking `0`, hiding a broken simulation value.
- */
-function quantisedYaw(yaw: number): number {
-  if (!Number.isFinite(yaw)) throw new RangeError(`yaw is not finite: ${yaw}`);
-  return encodeYaw(yaw);
-}
-
-function quantisedPitch(pitch: number): number {
-  if (!Number.isFinite(pitch)) throw new RangeError(`pitch is not finite: ${pitch}`);
-  return encodePitch(pitch);
-}
 
 // ---------------------------------------------------------------- encoding --
 
@@ -113,6 +84,10 @@ export function encodeClientMessage(message: ClientMessage): Uint8Array {
     case ClientMessageType.Leave:
       writer.u8(ClientMessageType.Leave);
       break;
+
+    case ClientMessageType.Shot:
+      writeShotReport(writer, message);
+      break;
   }
   return finishFrame(writer);
 }
@@ -140,41 +115,7 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
       break;
 
     case ServerMessageType.Snapshot:
-      writer.u8(ServerMessageType.Snapshot);
-      writer.u32(message.tick);
-      writer.u32(message.serverTimeMs);
-      writer.u32(message.ackInputSequence);
-      writer.u8(message.flags);
-      writer.u32(message.baselineTick);
-      writer.u8(message.entities.length);
-      for (const entity of message.entities) {
-        writer.u16(entity.playerId);
-        writer.u16(entity.fieldMask);
-        // Ascending bit order, and every field the mask claims. Skipping a
-        // claimed field would shift every later byte of the frame.
-        const id = entity.playerId;
-        if ((entity.fieldMask & EntityField.Position) !== 0) {
-          const position = required(entity.position, "position", id);
-          writer.f32(position.x);
-          writer.f32(position.y);
-          writer.f32(position.z);
-        }
-        if ((entity.fieldMask & EntityField.Velocity) !== 0) {
-          const velocity = required(entity.velocity, "velocity", id);
-          writer.f32(velocity.x);
-          writer.f32(velocity.y);
-          writer.f32(velocity.z);
-        }
-        if ((entity.fieldMask & EntityField.Yaw) !== 0) {
-          writer.u16(quantisedYaw(required(entity.yaw, "yaw", id)));
-        }
-        if ((entity.fieldMask & EntityField.Pitch) !== 0) {
-          writer.i16(quantisedPitch(required(entity.pitch, "pitch", id)));
-        }
-        if ((entity.fieldMask & EntityField.StateFlags) !== 0) {
-          writer.u8(required(entity.stateFlags, "stateFlags", id));
-        }
-      }
+      writeSnapshot(writer, message);
       break;
 
     case ServerMessageType.Pong:
@@ -193,6 +134,10 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
       writer.u8(ServerMessageType.PlayerLeave);
       writer.u16(message.playerId);
       writer.u16(message.reasonCode);
+      break;
+
+    case ServerMessageType.Combat:
+      writeCombat(writer, message);
       break;
   }
   return finishFrame(writer);
@@ -229,6 +174,8 @@ export function decodeClientMessage(bytes: Uint8Array): DecodeResult<ClientMessa
         });
       case ClientMessageType.Leave:
         return decodeFixed(bytes, FIXED_SIZES.leave, () => ({ type: ClientMessageType.Leave }) as const);
+      case ClientMessageType.Shot:
+        return decodeShotReport(bytes);
       default:
         return unknownType(type, RESERVED_CLIENT_IDS);
     }
@@ -270,6 +217,8 @@ export function decodeServerMessage(bytes: Uint8Array): DecodeResult<ServerMessa
             reasonCode: reader.u16() as ReasonCode,
           } as const;
         });
+      case ServerMessageType.Combat:
+        return decodeCombat(bytes);
       default:
         return unknownType(type, RESERVED_SERVER_IDS);
     }
@@ -281,29 +230,6 @@ export function decodeServerMessage(bytes: Uint8Array): DecodeResult<ServerMessa
 function unknownType(type: number, reserved: readonly number[]): DecodeResult<never> {
   const note = reserved.includes(type) ? " (reserved for a later phase)" : "";
   return decodeFailure(ReasonCode.UnknownMessage, `unknown type 0x${type.toString(16)}${note}`);
-}
-
-/** A read overrun is a truncated frame; anything else is a genuine fault. */
-function failFromThrow(error: unknown): DecodeResult<never> {
-  if (error instanceof ReadOverrunError) {
-    return decodeFailure(ReasonCode.BadLength, `truncated frame: ${error.message}`);
-  }
-  if (error instanceof TypeError) {
-    // `TextDecoder` with `fatal: true` throws this on invalid UTF-8.
-    return decodeFailure(ReasonCode.InvalidField, "invalid UTF-8 in a string field");
-  }
-  return decodeFailure(ReasonCode.InternalError, error instanceof Error ? error.message : "decode failed");
-}
-
-function decodeFixed<T>(
-  bytes: Uint8Array,
-  size: number,
-  read: (reader: ByteReader) => T,
-): DecodeResult<T> {
-  if (bytes.byteLength !== size) {
-    return decodeFailure(ReasonCode.BadLength, `expected ${size} bytes, got ${bytes.byteLength}`);
-  }
-  return decodeSuccess(read(new ByteReader(bytes)));
 }
 
 function decodeHello(bytes: Uint8Array): DecodeResult<ClientMessage> {
@@ -454,74 +380,4 @@ function decodePlayerJoin(bytes: Uint8Array): DecodeResult<ServerMessage> {
     return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after S_PLAYER_JOIN`);
   }
   return decodeSuccess({ type: ServerMessageType.PlayerJoin, playerId, displayName });
-}
-
-function decodeSnapshot(bytes: Uint8Array): DecodeResult<ServerMessage> {
-  const reader = new ByteReader(bytes);
-  reader.u8();
-  const tick = reader.u32();
-  const serverTimeMs = reader.u32();
-  const ackInputSequence = reader.u32();
-  const flags = reader.u8();
-  const baselineTick = reader.u32();
-  const entityCount = reader.u8();
-
-  if ((flags & SNAPSHOT_FLAG_RESERVED_MASK) !== 0) {
-    return decodeFailure(ReasonCode.InvalidField, `snapshot flags 0x${flags.toString(16)} sets a reserved bit`);
-  }
-
-  const entities: EntityState[] = [];
-  for (let i = 0; i < entityCount; i++) {
-    const playerId = reader.u16();
-    const fieldMask = reader.u16();
-
-    if ((fieldMask & ENTITY_FIELD_RESERVED_MASK) !== 0) {
-      return decodeFailure(ReasonCode.InvalidField, `fieldMask 0x${fieldMask.toString(16)} sets a reserved bit`);
-    }
-
-    const entity: {
-      playerId: number;
-      fieldMask: number;
-      position?: { x: number; y: number; z: number };
-      velocity?: { x: number; y: number; z: number };
-      yaw?: number;
-      pitch?: number;
-      stateFlags?: number;
-    } = { playerId, fieldMask };
-
-    if ((fieldMask & EntityField.Position) !== 0) {
-      entity.position = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
-    }
-    if ((fieldMask & EntityField.Velocity) !== 0) {
-      entity.velocity = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
-    }
-    if ((fieldMask & EntityField.Yaw) !== 0) entity.yaw = decodeYaw(reader.u16());
-    if ((fieldMask & EntityField.Pitch) !== 0) entity.pitch = decodePitch(reader.i16());
-    if ((fieldMask & EntityField.StateFlags) !== 0) {
-      const stateFlags = reader.u8();
-      if ((stateFlags & STATE_FLAG_RESERVED_MASK) !== 0) {
-        return decodeFailure(
-          ReasonCode.InvalidField,
-          `stateFlags 0x${stateFlags.toString(16)} sets a reserved bit`,
-        );
-      }
-      entity.stateFlags = stateFlags;
-    }
-
-    entities.push(entity);
-  }
-
-  if (reader.remaining !== 0) {
-    return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after S_SNAPSHOT`);
-  }
-
-  return decodeSuccess({
-    type: ServerMessageType.Snapshot,
-    tick,
-    serverTimeMs,
-    ackInputSequence,
-    flags,
-    baselineTick,
-    entities,
-  });
 }

@@ -60,25 +60,34 @@ function fixed(value: number, digits = 2): string {
  * anyway.
  */
 export class DebugHud {
+  /** The whole panel — frame, title and readout — which is what hides. */
+  private readonly container: HTMLElement;
+  /** The readout, rewritten in place under the title. */
   private readonly element: HTMLElement;
   private lastUpdate = 0;
-  private visible = true;
+  private shown = true;
 
-  constructor(element: HTMLElement) {
-    this.element = element;
+  constructor(container: HTMLElement, visible: boolean) {
+    this.container = container;
+    this.element = DebugHud.mountTitle(container);
+    this.setVisible(visible);
+  }
+
+  get visible(): boolean {
+    return this.shown;
   }
 
   setVisible(visible: boolean): void {
-    this.visible = visible;
-    this.element.style.display = visible ? "" : "none";
+    this.shown = visible;
+    this.container.style.display = visible ? "" : "none";
   }
 
   toggle(): void {
-    this.setVisible(!this.visible);
+    this.setVisible(!this.shown);
   }
 
   update(snapshot: DebugHudSnapshot, nowMs: number): void {
-    if (!this.visible) return;
+    if (!this.shown) return;
     if (nowMs - this.lastUpdate < UPDATE_INTERVAL_MS) return;
     this.lastUpdate = nowMs;
 
@@ -126,8 +135,8 @@ export class DebugHud {
     ].join("\n");
   }
 
-  /** Rebuilds the title element, which `textContent` above would otherwise wipe. */
-  static mountTitle(element: HTMLElement): HTMLElement {
+  /** Puts the title above a readout element, which `textContent` above would otherwise wipe with it. */
+  private static mountTitle(element: HTMLElement): HTMLElement {
     const title = document.createElement("span");
     title.className = "title";
     title.textContent = "NULLPOINT";

@@ -26,6 +26,7 @@ import {
   createCharacterSimState,
   createInputCommand,
   decodeClientMessage,
+  WeaponStateCode,
   type CharacterSimState,
   type InputCommand,
   type PlayerSnapshotState,
@@ -169,6 +170,26 @@ describe("NetClock", () => {
       last = now;
     }
   });
+
+  it("starts playback from the first snapshot, however it was asked for before one", () => {
+    // A page open for ten minutes joins a server up for one: frames ask for a
+    // playback time before any snapshot has said what time it is on the server.
+    const clock = new NetClock();
+    const pageAge = 600_000;
+    const serverAge = 60_000;
+    for (let local = pageAge; local < pageAge + 200; local += 16) clock.playbackTime(local);
+    let local = pageAge + 200;
+    for (let tick = 0; tick < 10; tick++) {
+      clock.onSnapshot(serverAge + tick * 50, local + 30);
+      local += 50;
+    }
+    const now = local + 30 - 50;
+    const drawn = clock.playbackTime(now);
+    assert.equal(drawn, clock.serverNow(now) - clock.interpolationDelayMs);
+    assert.equal(drawn, serverAge + 9 * 50 - INTERPOLATION_DELAY_MS);
+    // And it runs on from there.
+    assert.equal(clock.playbackTime(now + 16), drawn + 16);
+  });
 });
 
 function entity(playerId: number, x: number, mask = IMPLEMENTED_ENTITY_FIELDS): SnapshotMessage["entities"][number] {
@@ -180,6 +201,7 @@ function entity(playerId: number, x: number, mask = IMPLEMENTED_ENTITY_FIELDS): 
     ...((mask & EntityField.Yaw) !== 0 ? { yaw: 0 } : {}),
     ...((mask & EntityField.Pitch) !== 0 ? { pitch: 0 } : {}),
     ...((mask & EntityField.StateFlags) !== 0 ? { stateFlags: StateFlag.Grounded } : {}),
+    ...((mask & EntityField.Health) !== 0 ? { health: 100 } : {}),
   };
 }
 
@@ -191,6 +213,15 @@ function snapshot(tick: number, entities: SnapshotMessage["entities"], baselineT
     ackInputSequence: 0,
     flags: baselineTick === 0 ? SNAPSHOT_FLAG_FULL : 0,
     baselineTick,
+    self: {
+      magazine: 30,
+      reserve: 120,
+      weaponState: WeaponStateCode.Idle,
+      cooldown: 0,
+      reloadRemaining: 0,
+      shotCounter: 0,
+      respawnMs: 0,
+    },
     entities,
   };
 }
@@ -351,7 +382,7 @@ describe("Predictor", () => {
 });
 
 function state(x: number, vx = 0, flags = StateFlag.Grounded, yaw = 0): PlayerSnapshotState {
-  return { playerId: 2, position: { x, y: 0, z: 0 }, velocity: { x: vx, y: 0, z: 0 }, yaw, pitch: 0, stateFlags: flags };
+  return { playerId: 2, position: { x, y: 0, z: 0 }, velocity: { x: vx, y: 0, z: 0 }, yaw, pitch: 0, stateFlags: flags, health: 100 };
 }
 
 describe("EntityInterpolator", () => {
@@ -408,6 +439,20 @@ describe("EntityInterpolator", () => {
 
   it("has nothing to draw before the first state", () => {
     assert.equal(new EntityInterpolator().sample(0, createRemotePose()), false);
+  });
+
+  it("never blends health: it takes the nearer state's, as it does the flags", () => {
+    const interpolator = new EntityInterpolator();
+    interpolator.push(0, { ...state(0), health: 50 });
+    interpolator.push(50, { ...state(1), health: 0 });
+    const pose = createRemotePose();
+    interpolator.sample(20, pose);
+    assert.equal(pose.health, 50);
+    interpolator.sample(30, pose);
+    assert.equal(pose.health, 0);
+    // Extrapolating and holding carry the newest.
+    interpolator.sample(500, pose);
+    assert.equal(pose.health, 0);
   });
 });
 
@@ -593,6 +638,8 @@ describe("Netgraph", () => {
         ackTick: 0,
         latestSequence: 0,
         droppedCommands: 0,
+        shotsReported: 0,
+        droppedCombatEvents: 0,
         players: [
           { id: 1, name: "alpha", local: true },
           { id: 2, name: "<b>bold</b>", local: false },

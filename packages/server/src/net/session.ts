@@ -103,6 +103,7 @@ export class Session {
     input: RateLimit;
     ping: RateLimit;
     leave: RateLimit;
+    shot: RateLimit;
   };
 
   private readonly room: Room;
@@ -122,6 +123,8 @@ export class Session {
       input: new RateLimit(90, 720, nowMs),
       ping: new RateLimit(4, 24, nowMs),
       leave: new RateLimit(1, 1, nowMs),
+      // 700 rounds a minute is 11.7 a second; see §6.1.
+      shot: new RateLimit(30, 160, nowMs),
     };
   }
 
@@ -239,6 +242,12 @@ export class Session {
         // §3 and §4.4: a graceful leave closes with the standard 1000, not the
         // 4000-range code that signals the server refused something.
         return { send: [], close: { code: NORMAL_CLOSURE, reason: ReasonCode.Normal } };
+
+      case ClientMessageType.Shot:
+        // Only how a shot was aimed. Whether there is a shot at all is the
+        // server's weapon's to decide when it applies the command (§4.5).
+        this.room.storeShotReport(this.playerId, message);
+        return NOTHING;
     }
   }
 
@@ -252,6 +261,8 @@ export class Session {
         return this.limits.ping.take(nowMs);
       case ClientMessageType.Leave:
         return this.limits.leave.take(nowMs);
+      case ClientMessageType.Shot:
+        return this.limits.shot.take(nowMs);
     }
   }
 

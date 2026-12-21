@@ -6,8 +6,11 @@ import {
   CORRECTION_SNAP_DISTANCE,
   MovementState,
   PLAYER_CONFIG,
+  StateFlag,
   angleDelta,
   damp,
+  hitboxGait,
+  type HitboxPose,
   vec3,
   wrapAngle,
   type CharacterSimState,
@@ -18,6 +21,8 @@ import {
 import { AnimationController } from "../character/AnimationController.ts";
 import type { CharacterAsset } from "../character/CharacterAsset.ts";
 import { FootGrounding } from "../character/footGrounding.ts";
+import { armAnglesFromDown, measureBodyLandmarks, type BodyLandmarks } from "../character/bodyLandmarks.ts";
+import { nextFall, toppleAngle } from "../character/deathPose.ts";
 import { WeaponPose, type PoseInput, type WeaponGrips } from "../character/weaponPose.ts";
 import { CharacterMotor } from "../physics/CharacterMotor.ts";
 import type { PhysicsWorld } from "../physics/PhysicsWorld.ts";
@@ -56,6 +61,8 @@ export class Player {
 
   /** Smoothed capsule height, used only to drive the camera pivot. */
   private visualCrouchBlend = 0;
+  /** The death topple, 0 standing to 1 on its back (`deathPose.ts`). */
+  private fall = 0;
 
   constructor(physics: PhysicsWorld, asset: CharacterAsset, spawn: Vec3) {
     this.asset = asset;
@@ -68,6 +75,8 @@ export class Player {
     this.object.name = "player";
     this.object.add(asset.root);
     this.object.position.set(spawn.x, spawn.y, spawn.z);
+    // Facing first, then a death topple about the character's own right axis.
+    this.object.rotation.order = "YXZ";
 
     this.animation = new AnimationController(asset);
 
@@ -112,6 +121,34 @@ export class Player {
   /** Both feet in character space, metres. Development hook. */
   footPositions(): { right: [number, number, number]; left: [number, number, number] } {
     return this.pose?.footPositions() ?? { right: [0, 0, 0], left: [0, 0, 0] };
+  }
+
+  /**
+   * The drawn body relative to the feet and facing: what the hit volumes are
+   * measured against (A-16). `null` without a rig or a skinned head.
+   * Development hook.
+   */
+  bodyLandmarks(): BodyLandmarks | null {
+    return this.asset.rig === null ? null : measureBodyLandmarks(this.object, this.asset.rig);
+  }
+
+  /**
+   * The hit volumes' pose: where the character is drawn and which way it
+   * faces, in the gait its animation is chosen by: the speed actually achieved.
+   */
+  hitboxPose(): HitboxPose {
+    const flags = (this.grounded ? StateFlag.Grounded : 0) | (this.isCrouching ? StateFlag.Crouched : 0);
+    return {
+      feet: this.object.position,
+      crouched: this.isCrouching,
+      yaw: this.object.rotation.y,
+      gait: hitboxGait(this.state.measuredSpeed, flags),
+    };
+  }
+
+  /** Each upper arm's angle from straight down, degrees (`armAnglesFromDown`). Development hook. */
+  armAngles(): { left: number; right: number } | null {
+    return this.asset.rig === null ? null : armAnglesFromDown(this.asset.rig);
   }
 
   /** The locomotion clip currently playing. Development hook. */
@@ -249,13 +286,19 @@ export class Player {
     return Math.hypot(this.correctionOffset.x, this.correctionOffset.y, this.correctionOffset.z);
   }
 
+  /** The death topple drawn, 0 standing to 1 on its back. Development hook. */
+  get deathFall(): number {
+    return this.fall;
+  }
+
   /**
    * Updates the visual transform between fixed ticks.
    *
    * @param alpha Fraction through the current tick, 0..1.
    * @param dt    Real frame delta, seconds.
+   * @param dead  Drawn toppled, as every other client draws this player.
    */
-  render(alpha: number, dt: number): void {
+  render(alpha: number, dt: number, dead = false): void {
     const decay = Math.exp(-CORRECTION_SMOOTHING_RATE * dt);
     this.correctionOffset.x *= decay;
     this.correctionOffset.y *= decay;
@@ -271,13 +314,16 @@ export class Player {
     const delta = wrapAngle(this.state.yaw - this.previousYaw);
     this.renderYaw = wrapAngle(this.previousYaw + delta * alpha);
     this.object.rotation.y = this.renderYaw;
+    this.fall = nextFall(this.fall, dead, dt);
+    this.object.rotation.x = toppleAngle(this.fall);
 
     this.visualCrouchBlend = damp(this.visualCrouchBlend, this.state.crouching ? 1 : 0, config.crouchDamp, dt);
 
     this.animation.update(this.state.movementState, this.horizontalSpeed, dt);
     // After the mixer, before the weapon pose: the arms are then solved against
-    // the body height the character actually ends up at.
-    this.grounding?.update(this.state.grounded, dt);
+    // the body height the character actually ends up at. A toppling body has
+    // no feet on the floor to plant.
+    this.grounding?.update(this.state.grounded && this.fall === 0, dt);
   }
 
   dispose(): void {

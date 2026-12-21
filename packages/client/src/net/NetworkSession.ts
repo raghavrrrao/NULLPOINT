@@ -7,117 +7,41 @@ import {
   sanitizeDisplayName,
   fallbackDisplayName,
   type InputCommand,
-  type PlayerSnapshotState,
   type ServerMessage,
+  type ShotReportMessage,
   type SnapshotMessage,
   type WelcomeMessage,
 } from "@nullpoint/shared";
 
 import { CommandStream } from "./CommandStream.ts";
-import { Connection, type SocketFactory, type Timers } from "./Connection.ts";
+import { Connection } from "./Connection.ts";
 import { EntityInterpolator } from "./Interpolator.ts";
 import { NetClock } from "./NetClock.ts";
 import { RateMeter } from "./NetStats.ts";
 import { ReconnectPolicy, describeReason, type CloseInfo } from "./ReconnectPolicy.ts";
-import { SnapshotReceiver, type SnapshotReceiverStats } from "./SnapshotReceiver.ts";
+import { SessionQueue } from "./SessionQueue.ts";
+import { SnapshotReceiver } from "./SnapshotReceiver.ts";
+import {
+  NetStatus,
+  type NetDiagnostics,
+  type NetworkListener,
+  type NetworkSessionOptions,
+  type RemoteEntry,
+} from "./sessionTypes.ts";
 
 const log = createLogger("net");
 
-export const NetStatus = {
-  Connecting: "connecting",
-  Connected: "connected",
-  Reconnecting: "reconnecting",
-  /** Final: no further attempt will be made. */
-  Disconnected: "disconnected",
-} as const;
-export type NetStatus = (typeof NetStatus)[keyof typeof NetStatus];
+/** Shot reports held for the next flush at most: far more than one frame fires. */
+const MAX_PENDING_SHOT_REPORTS = 32;
 
-/**
- * What the game hears from the session, always from inside {@link
- * NetworkSession.pump} — so on the game's own loop, at a tick boundary, never
- * from a socket callback in the middle of a frame.
- */
-export interface NetworkListener {
-  /** A connection reached `S_WELCOME`. Everything predicted before it is void. */
-  onSessionStart(playerId: number): void;
-  /** The connection was lost; the session will try again unless told it may not. */
-  onSessionEnd(): void;
-  onPlayerJoin(playerId: number, displayName: string): void;
-  onPlayerLeave(playerId: number): void;
-  /** The server's state for the local player, and the newest command it reflects. */
-  onLocalState(ackInputSequence: number, state: PlayerSnapshotState): void;
-}
-
-export interface RemoteEntry {
-  readonly playerId: number;
-  /** Sanitised again on receipt; rendered only as text. */
-  readonly displayName: string;
-  readonly interpolator: EntityInterpolator;
-}
-
-/**
- * Where the session keeps its resume token (`NETWORK_PROTOCOL.md` §3.1). In
- * the browser that is the tab's `sessionStorage`, so the token outlives a
- * reload — or the browser discarding the tab — but never reaches another tab.
- */
-export interface ResumeTokenStore {
-  load(): Uint8Array | null;
-  save(token: Uint8Array): void;
-  clear(): void;
-}
-
-export interface NetworkSessionOptions {
-  readonly url: string;
-  /** Development auth: doubles as the requested display name. */
-  readonly token: string;
-  readonly createSocket: SocketFactory;
-  readonly timers: Timers;
-  /** Local monotonic time, ms. */
-  readonly now: () => number;
-  readonly random?: () => number;
-  /**
-   * The map the client has already built. A server running any other map is
-   * refused at the first welcome, as a map change is on a reconnect.
-   */
-  readonly mapId?: string;
-  /** Keeps the resume token between connections and page loads. Without one, only between connections. */
-  readonly resumeStore?: ResumeTokenStore;
-}
-
-export interface NetDiagnostics {
-  readonly status: NetStatus;
-  readonly statusDetail: string;
-  readonly playerId: number;
-  readonly mapId: string;
-  readonly connections: number;
-  /** Connections that took back this client's player rather than joining as a new one. */
-  readonly resumes: number;
-  readonly reconnectAttempts: number;
-  readonly nextAttemptInMs: number;
-  readonly rttMs: number;
-  readonly latestRttMs: number;
-  readonly jitterMs: number;
-  readonly snapshotJitterMs: number;
-  readonly interpolationDelayMs: number;
-  readonly bytesInPerSecond: number;
-  readonly bytesOutPerSecond: number;
-  readonly snapshotsPerSecond: number;
-  readonly inputsPerSecond: number;
-  readonly totalBytesIn: number;
-  readonly totalBytesOut: number;
-  readonly snapshots: SnapshotReceiverStats;
-  readonly ackTick: number;
-  readonly latestSequence: number;
-  readonly droppedCommands: number;
-  readonly players: readonly { readonly id: number; readonly name: string; readonly local: boolean }[];
-}
-
-type QueuedEvent =
-  | { readonly kind: "start"; readonly playerId: number }
-  | { readonly kind: "end" }
-  | { readonly kind: "join"; readonly playerId: number; readonly name: string }
-  | { readonly kind: "leave"; readonly playerId: number }
-  | { readonly kind: "local"; readonly ack: number; readonly state: PlayerSnapshotState };
+export { NetStatus } from "./sessionTypes.ts";
+export type {
+  NetDiagnostics,
+  NetworkListener,
+  NetworkSessionOptions,
+  RemoteEntry,
+  ResumeTokenStore,
+} from "./sessionTypes.ts";
 
 /**
  * The client's whole network session: one connection at a time, reconnecting
@@ -144,7 +68,9 @@ export class NetworkSession {
 
   private readonly remoteEntries = new Map<number, RemoteEntry>();
   private readonly names = new Map<number, string>();
-  private readonly queue: QueuedEvent[] = [];
+  private readonly queue = new SessionQueue();
+  private readonly shotReports: ShotReportMessage[] = [];
+  private shotsReported = 0;
   private listener: NetworkListener | null = null;
 
   private connection: Connection | null = null;
@@ -228,28 +154,7 @@ export class NetworkSession {
 
   /** Hands queued events to the listener, in arrival order. */
   pump(): void {
-    const listener = this.listener;
-    while (this.queue.length > 0) {
-      const event = this.queue.shift();
-      if (event === undefined || listener === null) continue;
-      switch (event.kind) {
-        case "start":
-          listener.onSessionStart(event.playerId);
-          break;
-        case "end":
-          listener.onSessionEnd();
-          break;
-        case "join":
-          listener.onPlayerJoin(event.playerId, event.name);
-          break;
-        case "leave":
-          listener.onPlayerLeave(event.playerId);
-          break;
-        case "local":
-          listener.onLocalState(event.ack, event.state);
-          break;
-      }
-    }
+    this.queue.drain(this.listener);
   }
 
   /** Numbers the local player's next command. One per fixed tick. */
@@ -257,13 +162,36 @@ export class NetworkSession {
     return this.commands.next(buttons, yaw, pitch);
   }
 
-  /** Sends whatever commands are new. Once per rendered frame. */
+  /**
+   * Holds a `C_SHOT` for the next {@link flush}, which sends it ahead of the
+   * `C_INPUT` carrying its command (§4.5). Call it on the tick that predicted
+   * the shot, after {@link nextCommand} numbered the command.
+   */
+  reportShot(report: ShotReportMessage): void {
+    if (!this.isEstablished || this.shotReports.length >= MAX_PENDING_SHOT_REPORTS) return;
+    this.shotReports.push(report);
+  }
+
+  /** Sends whatever shot reports and commands are new. Once per rendered frame. */
   flush(): void {
     const connection = this.connection;
-    if (connection === null || !connection.established) return;
+    if (connection === null || !connection.established) {
+      this.shotReports.length = 0;
+      return;
+    }
+    const now = this.options.now();
+    // Before the input: the server holds a report until its command is applied,
+    // and a command that arrives first fires without one.
+    for (const report of this.shotReports) {
+      const bytes = connection.send(report);
+      if (bytes > 0) {
+        this.outbound.record(bytes, now);
+        this.shotsReported += 1;
+      }
+    }
+    this.shotReports.length = 0;
     const message = this.commands.flush(this.receiver.ackTick);
     if (message === null) return;
-    const now = this.options.now();
     const bytes = connection.send(message);
     if (bytes > 0) {
       this.outbound.record(bytes, now);
@@ -316,6 +244,8 @@ export class NetworkSession {
       ackTick: this.receiver.ackTick,
       latestSequence: this.commands.latestSequence,
       droppedCommands: this.commands.droppedCommands,
+      shotsReported: this.shotsReported,
+      droppedCombatEvents: this.queue.droppedCombatEvents,
       players,
     };
   }
@@ -361,6 +291,7 @@ export class NetworkSession {
 
     this.receiver.reset();
     this.commands.reset();
+    this.shotReports.length = 0;
     this.clock.reset();
     this.remoteEntries.clear();
     this.names.clear();
@@ -370,7 +301,7 @@ export class NetworkSession {
     // the first snapshot, like a new one's, and nothing predicted before
     // carries over.
     log.info(`${resumed ? "resumed" : "joined"} as player ${welcome.playerId} on ${welcome.mapId}`);
-    this.queue.push({ kind: "start", playerId: welcome.playerId });
+    this.queue.roster({ kind: "start", playerId: welcome.playerId });
     this.startPing();
 
     this.resolveFirst?.(welcome);
@@ -405,13 +336,16 @@ export class NetworkSession {
             interpolator: new EntityInterpolator(),
           });
         }
-        this.queue.push({ kind: "join", playerId: message.playerId, name });
+        this.queue.roster({ kind: "join", playerId: message.playerId, name });
         return;
       }
+      case ServerMessageType.Combat:
+        this.queue.combatEvent(message.event);
+        return;
       case ServerMessageType.PlayerLeave:
         this.names.delete(message.playerId);
         this.remoteEntries.delete(message.playerId);
-        this.queue.push({ kind: "leave", playerId: message.playerId });
+        this.queue.roster({ kind: "leave", playerId: message.playerId });
         return;
       case ServerMessageType.Welcome:
       case ServerMessageType.Reject:
@@ -426,7 +360,7 @@ export class NetworkSession {
     this.clock.onSnapshot(snapshot.serverTimeMs, now);
     for (const [id, state] of snapshot.states) {
       if (id === this.localId) {
-        this.queueLocalState(snapshot.ackInputSequence, state);
+        this.queue.local(snapshot.ackInputSequence, state, snapshot.self);
         continue;
       }
       this.remoteEntries.get(id)?.interpolator.push(snapshot.serverTimeMs, state);
@@ -436,7 +370,7 @@ export class NetworkSession {
   private onClose(info: CloseInfo): void {
     this.connection = null;
     this.stopPing();
-    if (info.established) this.queue.push({ kind: "end" });
+    if (info.established) this.queue.roster({ kind: "end" });
     this.remoteEntries.clear();
     this.names.clear();
     if (this.stopped) return;
@@ -451,22 +385,6 @@ export class NetworkSession {
     this.setStatus(this.established === 0 ? NetStatus.Connecting : NetStatus.Reconnecting, why);
     this.retryAtMs = this.options.now() + decision.delayMs;
     this.retryTimer = this.options.timers.setTimeout(() => this.connect(), decision.delayMs);
-  }
-
-  /**
-   * Queues the local player's newest server state — replacing one still
-   * waiting, if nothing has come between them.
-   *
-   * Only the newest matters: reconciling against it gives the same result as
-   * reconciling against every one before it in turn. And while the page is in
-   * the background the game loop — which empties this queue — does not run at
-   * all, but snapshots keep arriving, twenty a second; kept, they would pile up
-   * without limit and all be reconciled in the first frame back.
-   */
-  private queueLocalState(ack: number, state: PlayerSnapshotState): void {
-    const last = this.queue.length - 1;
-    if (this.queue[last]?.kind === "local") this.queue[last] = { kind: "local", ack, state };
-    else this.queue.push({ kind: "local", ack, state });
   }
 
   /**

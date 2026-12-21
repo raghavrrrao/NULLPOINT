@@ -107,6 +107,14 @@ export interface GameSnapshot {
     lastShotHitPlayer: boolean;
     position: { x: number; y: number; z: number };
   }>;
+
+  // --- Hit volumes (Phase 5) ---
+  /** 0 = carrying the rifle, 1 = fully aimed. */
+  poseAimBlend: number;
+  /** The local character's death topple: 0 standing, 1 flat on its back. */
+  playerFall: number;
+  /** The Shift+F3 view: how many players' volumes are drawn, and where they stand. */
+  hitboxes: { shown: number; volumes: Array<{ x: number; y: number; z: number; crouched: boolean; yaw: number }> };
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   StateFlag,
   createMoveIntent,
   intentFromCommand,
+  releasedCommand,
   type InputCommand,
   type MoveIntent,
   type PlayerSnapshotState,
@@ -30,6 +31,11 @@ export class MotorSimulation implements PredictedSimulation {
   private readonly physics: PhysicsWorld;
   private readonly aimSpeedMultiplier: number;
   private readonly intent: MoveIntent = createMoveIntent();
+  /**
+   * The server last said the player was dead: their commands run with every
+   * button released, live and in replay, as the server applies them (§4.2.2).
+   */
+  dead = false;
 
   constructor(motor: CharacterMotor, physics: PhysicsWorld, aimSpeedMultiplier: number) {
     this.motor = motor;
@@ -43,7 +49,7 @@ export class MotorSimulation implements PredictedSimulation {
 
   /** The intent a command means — the same mapping the server applies. */
   intentFor(command: InputCommand): MoveIntent {
-    return intentFromCommand(command, this.aimSpeedMultiplier, this.intent);
+    return intentFromCommand(this.dead ? releasedCommand(command) : command, this.aimSpeedMultiplier, this.intent);
   }
 
   apply(command: InputCommand): void {

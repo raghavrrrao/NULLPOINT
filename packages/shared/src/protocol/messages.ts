@@ -1,6 +1,12 @@
 import type { Vec3 } from "../math/index.ts";
 
-import type { ClientMessageType, ReasonCode, ServerMessageType } from "./constants.ts";
+import type {
+  ClientMessageType,
+  CombatEventKind,
+  ReasonCode,
+  ServerMessageType,
+  WeaponStateCode,
+} from "./constants.ts";
 
 /**
  * Decoded protocol messages, as plain data.
@@ -53,7 +59,24 @@ export interface LeaveMessage {
   readonly type: typeof ClientMessageType.Leave;
 }
 
-export type ClientMessage = HelloMessage | InputMessage | PingMessage | LeaveMessage;
+/**
+ * How one shot was aimed (v4, §4.5): never what it hit. The server fires the
+ * shot itself, from the command `sequence`; this only tells it where the
+ * shooter's camera was and what moment of the world they were looking at.
+ */
+export interface ShotReportMessage {
+  readonly type: typeof ClientMessageType.Shot;
+  /** The command whose application fires the shot. */
+  readonly sequence: number;
+  /** Which shot of that command, from 0. 0–3. */
+  readonly shotIndex: number;
+  /** Server time the client was drawing other players at, ms. */
+  readonly viewTimeMs: number;
+  /** Camera minus look pivot, metres. Millimetres on the wire, at most 6 m long. */
+  readonly cameraOffset: Vec3;
+}
+
+export type ClientMessage = HelloMessage | InputMessage | PingMessage | LeaveMessage | ShotReportMessage;
 
 export interface WelcomeMessage {
   readonly type: typeof ServerMessageType.Welcome;
@@ -98,6 +121,26 @@ export interface EntityState {
   readonly pitch?: number;
   /** Bitfield, see `StateFlag`. */
   readonly stateFlags?: number;
+  /** 0–100 (v4); 0 is dead. */
+  readonly health?: number;
+}
+
+/**
+ * The recipient's own weapon and respawn state (v4, §5.3), as of the command
+ * `ackInputSequence` — the same moment as their entity.
+ */
+export interface SelfState {
+  readonly magazine: number;
+  readonly reserve: number;
+  readonly weaponState: WeaponStateCode;
+  /** Seconds until the next shot is allowed; may be negative. An `f32`. */
+  readonly cooldown: number;
+  /** Seconds left in a reload, 0 when not reloading. An `f32`. */
+  readonly reloadRemaining: number;
+  /** Shots fired since joining. Seeds each shot's spread. */
+  readonly shotCounter: number;
+  /** Until the server respawns this player, ms; 0 while alive. */
+  readonly respawnMs: number;
 }
 
 export interface SnapshotMessage {
@@ -110,6 +153,8 @@ export interface SnapshotMessage {
   readonly flags: number;
   /** Tick this delta is against; `0` when FULL. */
   readonly baselineTick: number;
+  /** Never delta encoded: in every snapshot. */
+  readonly self: SelfState;
   readonly entities: readonly EntityState[];
 }
 
@@ -132,13 +177,77 @@ export interface PlayerLeaveMessage {
   readonly reasonCode: ReasonCode;
 }
 
+/** `SHOT`: someone else fired. For drawing their muzzle flash and tracer. */
+export interface ShotEvent {
+  readonly kind: typeof CombatEventKind.Shot;
+  readonly shooterId: number;
+  /** The tick it was fired on, as server time. */
+  readonly serverTimeMs: number;
+  /** Where it stopped. */
+  readonly end: Vec3;
+  /** 0 nothing in range, 1 the map, 2 a player (`ShotOutcome`). */
+  readonly outcome: number;
+}
+
+/** `HIT`: your shot struck someone. The only source of a hit marker. */
+export interface HitEvent {
+  readonly kind: typeof CombatEventKind.Hit;
+  readonly victimId: number;
+  readonly damage: number;
+  /** 1 body, 2 head (`HitZone`). */
+  readonly zone: number;
+  readonly killed: boolean;
+}
+
+/** `DAMAGED`: you were struck. */
+export interface DamagedEvent {
+  readonly kind: typeof CombatEventKind.Damaged;
+  readonly attackerId: number;
+  readonly damage: number;
+  /** 1 body, 2 head. */
+  readonly zone: number;
+  /** Left after it, 0–100. */
+  readonly health: number;
+  /** The attacker's feet when they fired, for the damage indicator. */
+  readonly attackerPosition: Vec3;
+}
+
+/** `DEATH`: a player was killed. */
+export interface DeathEvent {
+  readonly kind: typeof CombatEventKind.Death;
+  readonly victimId: number;
+  readonly killerId: number;
+  readonly headshot: boolean;
+  /** Until the victim respawns, ms. */
+  readonly respawnMs: number;
+}
+
+/** `RESPAWN`: a player was placed at a spawn, with full health and ammunition. */
+export interface RespawnEvent {
+  readonly kind: typeof CombatEventKind.Respawn;
+  readonly playerId: number;
+  /** Feet. */
+  readonly position: Vec3;
+  /** Radians, quantised on the wire. */
+  readonly yaw: number;
+}
+
+export type CombatEvent = ShotEvent | HitEvent | DamagedEvent | DeathEvent | RespawnEvent;
+
+/** One combat event the server decided (v4, §5.7). */
+export interface CombatMessage {
+  readonly type: typeof ServerMessageType.Combat;
+  readonly event: CombatEvent;
+}
+
 export type ServerMessage =
   | WelcomeMessage
   | RejectMessage
   | SnapshotMessage
   | PongMessage
   | PlayerJoinMessage
-  | PlayerLeaveMessage;
+  | PlayerLeaveMessage
+  | CombatMessage;
 
 export type ProtocolMessage = ClientMessage | ServerMessage;
 

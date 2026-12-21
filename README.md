@@ -18,8 +18,12 @@ developer, built for entertainment.
 >
 > **Phase 4 (Networked Movement) was formally completed on 2026-12-21:** up
 > to 8 browsers join one server, each predicts its own movement and sees the
-> others move. No combat over the network yet (Phase 5), no Firebase yet.
-> See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+> others move. No Firebase yet.
+>
+> **Phase 5 (Combat) started on 2026-12-21 and is in progress:**
+> server-decided shooting, health, death and respawn work between browsers and
+> await the developer's playtest and acceptance. See
+> [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ---
 
@@ -170,8 +174,9 @@ Playwright needs its browser once: `npx playwright install chromium`.
 | `Alt` | Walk |
 | `Space` | Jump |
 | `Ctrl` or `C` | Crouch |
-| `F3` | Toggle the development HUD |
+| `F3` | Toggle the development HUD — `npm run dev` only, absent from a production build |
 | `F4` | Toggle the netgraph (networked play) |
+| `Shift`+`F3` | Toggle the hit volumes — `npm run dev` only, absent from a production build |
 
 The player character is Quaternius's **Superhero Male** (CC0), loaded from
 `assets/source/models/`. It ships with no animation clips, so locomotion is
