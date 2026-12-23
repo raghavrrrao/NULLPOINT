@@ -4,8 +4,8 @@ import {
   PLAYER_CONFIG,
   StateFlag,
   damp,
-  hitboxGait,
   resolveMovementState,
+  strideGait,
   type HitboxGait,
   vec3,
   type Vec3,
@@ -15,8 +15,9 @@ import * as THREE from "three";
 import { AnimationController } from "../character/AnimationController.ts";
 import type { CharacterAsset } from "../character/CharacterAsset.ts";
 import { armAnglesFromDown } from "../character/bodyLandmarks.ts";
-import { nextFall, toppleAngle } from "../character/deathPose.ts";
-import { WeaponPose } from "../character/weaponPose.ts";
+import { DeathPose, fallAfter, type FreeWay } from "../character/deathPose.ts";
+import { FootGrounding } from "../character/footGrounding.ts";
+import { FIRING_READY_SECONDS, WeaponPose } from "../character/weaponPose.ts";
 import type { ImpactEffects } from "../combat/ImpactEffects.ts";
 import { MuzzleFlash } from "../combat/MuzzleFlash.ts";
 import { createRifleModel, type RifleModel } from "../combat/RifleModel.ts";
@@ -48,10 +49,14 @@ const SHOT_KICK = 0.06;
 export class RemotePlayer {
   readonly playerId: number;
   readonly object = new THREE.Object3D();
+  /** The model within {@link object}: what a death throws down. */
+  private readonly body = new THREE.Object3D();
+  private readonly freeWay: FreeWay;
   private readonly tag: NameTag;
 
   private asset: CharacterAsset | null = null;
   private animation: AnimationController | null = null;
+  private grounding: FootGrounding | null = null;
   private readonly pose = createRemotePose();
   private readonly lastPosition: Vec3 = vec3();
   private hasPose = false;
@@ -64,20 +69,26 @@ export class RemotePlayer {
   private readonly flash = new MuzzleFlash();
   private readonly muzzleWorld = new THREE.Vector3();
   private crouchBlend = 0;
-  private fall = 0;
+  private death: DeathPose | null = null;
+  /** Since the death being drawn, s; `null` alive. */
+  private deadFor: number | null = null;
+  /** Drawn alive, model and all: without that there is no pose to fall from. */
+  private stood = false;
   private kick = 0;
+  private sinceShot = Number.POSITIVE_INFINITY;
   private shots = 0;
+  private deathYaw: number | null = null;
 
-  constructor(playerId: number, displayName: string) {
+  /** @param freeWay How far the map lets a body fall. Open ground without it. */
+  constructor(playerId: number, displayName: string, freeWay: FreeWay = (_from, _direction, distance) => distance) {
     this.playerId = playerId;
+    this.freeWay = freeWay;
     this.object.name = `remote-player-${playerId}`;
     this.object.visible = false;
 
     this.tag = new NameTag(displayName);
     this.tag.sprite.position.y = TAG_HEIGHT;
-    this.object.add(this.tag.sprite);
-    // Yaw first, then the topple about the character's own right axis.
-    this.object.rotation.order = "YXZ";
+    this.object.add(this.tag.sprite, this.body);
   }
 
   get displayName(): string {
@@ -109,6 +120,11 @@ export class RemotePlayer {
     return this.pose.health <= 0;
   }
 
+  /** How far the drawn character has fallen dead, 0 standing to 1 lying. Development hook. */
+  get deathFall(): number {
+    return this.deadFor === null ? 0 : fallAfter(this.deadFor);
+  }
+
   get health(): number {
     return this.pose.health;
   }
@@ -124,7 +140,7 @@ export class RemotePlayer {
 
   /** The gait the hit volumes take, from the state drawn — as the server's rewind takes it. */
   get gait(): HitboxGait {
-    return hitboxGait(this.pose.travelSpeed, this.pose.stateFlags);
+    return strideGait(this.pose.strideSpeed, this.pose.stateFlags);
   }
 
   get aiming(): boolean {
@@ -160,7 +176,7 @@ export class RemotePlayer {
       return;
     }
     this.asset = asset;
-    this.object.add(asset.root);
+    this.body.add(asset.root);
     this.animation = new AnimationController(asset);
 
     // The same rifle, socket and arm solve as the local player's.
@@ -169,8 +185,10 @@ export class RemotePlayer {
     rifle.muzzle.add(this.flash.object);
     this.rifle = rifle;
     if (asset.rig !== null) {
+      this.grounding = new FootGrounding(asset.rig);
       this.weaponPose = new WeaponPose(asset.rig);
       this.weaponPose.setGrips({ right: rifle.gripRight, left: rifle.gripLeft });
+      this.death = new DeathPose(this.body, asset.rig, this.weaponPose, this.freeWay);
     }
   }
 
@@ -182,6 +200,7 @@ export class RemotePlayer {
     this.shots += 1;
     this.flash.trigger(ASSAULT_RIFLE.muzzleFlashSeconds);
     this.kick = 1;
+    this.sinceShot = 0;
     if (this.rifle !== null) {
       this.object.updateWorldMatrix(true, true);
       this.rifle.muzzle.getWorldPosition(this.muzzleWorld);
@@ -190,6 +209,14 @@ export class RemotePlayer {
     }
     effects.spawnTracer(this.muzzleWorld, end);
     if (impactNormal !== null) effects.spawnImpact(end, impactNormal, false);
+  }
+
+  /**
+   * Tells the player which way the round that killed them was going (`S_COMBAT`
+   * DEATH), for when their death is drawn: the playback time has yet to reach it.
+   */
+  showDeath(shotYaw: number): void {
+    this.deathYaw = shotYaw;
   }
 
   /**
@@ -214,28 +241,53 @@ export class RemotePlayer {
     this.lastPosition.z = pose.position.z;
     this.hasPose = true;
 
-    // Dead: toppled backward where they fell, rifle down, no name over them
-    // (`deathPose.ts`, as the local player is drawn).
-    const dead = pose.health <= 0;
-    this.fall = nextFall(this.fall, dead, dt);
     this.crouchBlend = damp(this.crouchBlend, crouched ? 1 : 0, CROUCH_RATE, dt);
     this.kick = Math.max(0, this.kick - dt * 6);
+    this.sinceShot += dt;
 
     this.object.position.set(pose.position.x, pose.position.y, pose.position.z);
-    this.object.rotation.set(toppleAngle(this.fall), pose.yaw, 0);
+    this.object.rotation.y = pose.yaw;
     this.object.visible = true;
+    this.flash.update(dt);
+    // Dead: thrown down where they stood, no name over them (`deathPose.ts`, as
+    // the local player is drawn).
+    const dead = pose.health <= 0;
     this.tag.sprite.visible = !dead;
+    if (dead) {
+      // Dead when first seen: whoever saw it happen sees them lying there.
+      this.deadFor = !this.stood ? Number.POSITIVE_INFINITY : this.deadFor === null ? 0 : this.deadFor + dt;
+      this.death?.update(this.deadFor, this.deathYaw);
+      return true;
+    }
+    if (this.deadFor !== null) {
+      this.deadFor = null;
+      this.death?.end();
+      this.deathYaw = null;
+      this.speed = 0;
+      this.crouchBlend = 0;
+      this.kick = 0;
+      this.animation?.reset();
+      this.grounding?.reset();
+      this.weaponPose?.reset();
+    }
+    this.stood = this.asset !== null;
 
     this.state = resolveMovementState(this.speed, pose.velocity.y, grounded, crouched, PLAYER_CONFIG);
-    this.animation?.update(this.state, this.speed, dt);
+    this.animation?.update(this.state, crouched, this.speed, dt);
+    // As the local player's, after the clip and before the arms. The hit
+    // volumes fit a character standing on its feet: left to the clips alone, a
+    // crouch sinks through the floor and a sprint floats above it, and the head
+    // on the shooter's screen is not where the server looks for it (A-16).
+    this.grounding?.update(grounded || crouched, dt);
     const aiming = (pose.stateFlags & StateFlag.Aiming) !== 0;
-    // A reload, or death, lowers the rifle as a sprint does: the interim
+    // A reload lowers the rifle as a sprint does: the interim
     // reload pose, until there are clips for it.
-    const lowered = dead || (pose.stateFlags & StateFlag.Reloading) !== 0;
+    const lowered = (pose.stateFlags & StateFlag.Reloading) !== 0;
+    const firing = this.sinceShot < FIRING_READY_SECONDS;
     this.weaponPose?.apply(
       {
         aiming: aiming && !lowered,
-        sprinting: lowered || (this.state === MovementState.Sprint && !aiming),
+        sprinting: lowered || (this.state === MovementState.Sprint && !aiming && !firing),
         aimYaw: pose.yaw,
         aimPitch: pose.pitch,
         bodyYaw: pose.yaw,
@@ -244,7 +296,6 @@ export class RemotePlayer {
       },
       dt,
     );
-    this.flash.update(dt);
     return true;
   }
 

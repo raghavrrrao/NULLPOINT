@@ -116,6 +116,8 @@ export class WeaponSystem {
   private aimTargetId = "";
 
   private kickBack = 0;
+  /** Not `runtime.timeSinceShot`: in networked play that runs on with every replayed command. */
+  private sinceShot = Number.POSITIVE_INFINITY;
 
   constructor(
     physics: PhysicsWorld,
@@ -211,6 +213,7 @@ export class WeaponSystem {
   settle(dt: number): void {
     recoverRecoil(this.recoil, this.definition.recoil, dt);
     this.kickBack = Math.max(0, this.kickBack - dt * 6);
+    this.sinceShot += dt;
   }
 
   playStepSounds(result: Readonly<WeaponTickResult>): void {
@@ -241,6 +244,7 @@ export class WeaponSystem {
   private fireFeedback(): void {
     this.muzzleFlash.trigger(this.definition.muzzleFlashSeconds);
     this.kickBack = 1;
+    this.sinceShot = 0;
     applyShotRecoil(this.recoil, this.definition.recoil, this.random);
     this.audio.play(GameSound.WeaponFire);
   }
@@ -394,6 +398,11 @@ export class WeaponSystem {
     // Weapon recoils backward along its own axis and tips up with the kick.
     this.model.root.position.z = this.kickBack * this.definition.recoil.kickBack;
     this.model.root.rotation.x = this.kickBack * 0.16;
+  }
+
+  /** Since the last round was drawn, seconds. */
+  get secondsSinceShot(): number {
+    return this.sinceShot;
   }
 
   get muzzleFlashVisible(): boolean {

@@ -14,8 +14,12 @@ export interface GameSnapshot {
   cameraPitch: number;
   /** Boom length in metres after collision resolution. */
   cameraBoom: number;
-  /** Extra pitch added by collision, radians. */
-  cameraLift: number;
+  /** How far a wall has raised the camera above its pivot, metres. */
+  cameraRise: number;
+  /** Between the centre of the picture and the player's aim, radians. */
+  cameraOffAim: number;
+  /** How solid the player's own character is drawn: it fades when the camera is on top of it. */
+  characterOpacity: number;
   /** Effective look sensitivity, radians per pixel, per axis. */
   lookSensitivity: { horizontal: number; vertical: number };
   /** The player's saved scale on the default, per axis. */
@@ -56,7 +60,7 @@ export interface GameSnapshot {
   handGripError: { right: number; left: number };
   /** World direction the barrel points. */
   weaponForward: [number, number, number];
-  /** Chest, head and spine X rotations, radians. Positive leans backward. */
+  /** Lean the aim adds to the chest, elevation of the face, lean of the lower spine, radians, in character space. Positive is back, or up. */
   poseAngles: { torso: number; head: number; spine: number };
   /** Height of each foot above the character ground plane, metres. */
   footHeight: { right: number; left: number };

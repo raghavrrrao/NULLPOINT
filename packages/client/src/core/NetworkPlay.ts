@@ -11,6 +11,7 @@ import {
 import type * as THREE from "three";
 
 import type { CharacterAsset } from "../character/CharacterAsset.ts";
+import { BloodEffects } from "../combat/BloodEffects.ts";
 import { ImpactEffects } from "../combat/ImpactEffects.ts";
 import type { WeaponSystem } from "../combat/WeaponSystem.ts";
 import type { Player } from "../entities/Player.ts";
@@ -19,7 +20,7 @@ import { PlaybackMode } from "../net/Interpolator.ts";
 import { LocalPrediction, LocalStateResult, MotorSimulation } from "../net/LocalPrediction.ts";
 import type { NetworkListener, NetworkSession } from "../net/NetworkSession.ts";
 import type { WeaponPrediction } from "../net/WeaponPrediction.ts";
-import type { PhysicsWorld } from "../physics/PhysicsWorld.ts";
+import { PhysicsWorld } from "../physics/PhysicsWorld.ts";
 import type { CombatHud } from "../ui/CombatHud.ts";
 import { DamageIndicator, type DamageIndicatorElements } from "../ui/DamageIndicator.ts";
 import { DeathOverlay, type DeathOverlayElements } from "../ui/DeathOverlay.ts";
@@ -81,8 +82,11 @@ export class NetworkPlay implements NetworkListener {
   private readonly banner: ConnectionBanner;
   private readonly playback = { interpolate: 0, extrapolate: 0, hold: 0 };
   private readonly combat: NetworkCombat;
+  private readonly rayHit = PhysicsWorld.createRayHit();
   /** Other players' tracers and impacts. */
   private readonly remoteEffects = new ImpactEffects();
+  /** Everyone's hits, the local player's included. */
+  private readonly blood = new BloodEffects();
 
   constructor(options: NetworkPlayOptions) {
     this.options = options;
@@ -92,7 +96,7 @@ export class NetworkPlay implements NetworkListener {
     this.prediction = new LocalPrediction(this.simulation);
     this.netgraph = new Netgraph(options.netgraph);
     this.banner = new ConnectionBanner(options.banner);
-    options.scene.add(this.remoteEffects.group);
+    options.scene.add(this.remoteEffects.group, this.blood.group);
     this.combat = new NetworkCombat({
       session: options.session,
       physics: options.physics,
@@ -104,6 +108,7 @@ export class NetworkPlay implements NetworkListener {
       damage: new DamageIndicator(options.hud.damage, document),
       death: new DeathOverlay(options.hud.death),
       effects: this.remoteEffects,
+      blood: this.blood,
       remotes: this.remotes,
     });
     this.session.setListener(this);
@@ -173,6 +178,7 @@ export class NetworkPlay implements NetworkListener {
     }
     this.combat.frame(dt, time, cameraYaw);
     this.remoteEffects.update(dt);
+    this.blood.update(dt);
 
     const net = this.session.diagnostics();
     this.banner.update(net);
@@ -204,7 +210,13 @@ export class NetworkPlay implements NetworkListener {
 
   onPlayerJoin(playerId: number, displayName: string): void {
     if (playerId === this.session.playerId || this.remotes.has(playerId)) return;
-    const remote = new RemotePlayer(playerId, displayName);
+    const { physics, player } = this.options;
+    const remote = new RemotePlayer(
+      playerId,
+      displayName,
+      (from, direction, distance) =>
+        physics.castRay(from, direction, distance, this.rayHit, player.characterCollider)?.distance ?? distance,
+    );
     this.remotes.set(playerId, remote);
     this.options.scene.add(remote.object);
     this.options
@@ -271,6 +283,7 @@ export class NetworkPlay implements NetworkListener {
         arms: remote.armAnglesFromDown(),
         health: remote.health,
         dead: remote.dead,
+        fall: remote.deathFall,
         aiming: remote.aiming,
         reloading: remote.reloading,
         hasRifle: remote.hasRifle,
@@ -285,6 +298,8 @@ export class NetworkPlay implements NetworkListener {
     this.clearRemotes();
     this.remoteEffects.group.removeFromParent();
     this.remoteEffects.dispose();
+    this.blood.group.removeFromParent();
+    this.blood.dispose();
   }
 
   private clearRemotes(): void {

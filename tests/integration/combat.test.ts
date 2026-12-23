@@ -16,6 +16,7 @@ import {
   SIM_HZ,
   ShotOutcome,
   WeaponStateCode,
+  angleDelta,
   createInputCommand,
   nominalCameraOffset,
   type CombatEvent,
@@ -177,7 +178,20 @@ describe("hits", () => {
     rig.steps(6, new Map([[alpha, Button.Aim]]));
 
     const hit = only(rig, alpha, CombatEventKind.Hit);
-    assert.deepEqual(hit, { kind: CombatEventKind.Hit, victimId: bravo.playerId, damage: 25, zone: HitZone.Body, killed: false });
+    // Where it struck is what everyone else is told in the SHOT: on bravo's
+    // body, at the height alpha aimed at.
+    const { end } = only(rig, bravo, CombatEventKind.Shot);
+    assert.deepEqual(hit, {
+      kind: CombatEventKind.Hit,
+      victimId: bravo.playerId,
+      damage: 25,
+      zone: HitZone.Body,
+      killed: false,
+      point: end,
+    });
+    const { x, y, z } = bravo.state.position;
+    assert.ok(Math.hypot(hit.point.x - x, hit.point.z - z) <= HITBOX_CONFIG.bodyRadius + 0.02, "on the body");
+    assert.ok(Math.abs(hit.point.y - (y + CHEST)) < 0.1, "at the chest");
     const damaged = only(rig, bravo, CombatEventKind.Damaged);
     assert.equal(damaged.attackerId, alpha.playerId);
     assert.equal(damaged.damage, 25);
@@ -306,12 +320,15 @@ describe("death and respawn", () => {
     for (let i = 0; i < 4; i++) rig.fire(alpha);
 
     const death = only(rig, alpha, CombatEventKind.Death);
+    const toBravo = aimAt(alpha.state.position, above(bravo.state.position, CHEST)).yaw;
+    assert.ok(Math.abs(angleDelta(toBravo, death.shotYaw)) < 0.01, "the way the killing round went");
     assert.deepEqual(death, {
       kind: CombatEventKind.Death,
       victimId: bravo.playerId,
       killerId: alpha.playerId,
       headshot: false,
       respawnMs: RESPAWN_DELAY_MS,
+      shotYaw: death.shotYaw,
     });
     assert.equal(only(rig, bravo, CombatEventKind.Death).victimId, bravo.playerId, "everyone hears of it");
     assert.equal(rig.eventsFor(alpha, CombatEventKind.Hit).at(-1)?.killed, true);

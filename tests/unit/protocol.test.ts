@@ -75,8 +75,8 @@ function expectClientReject(bytes: Uint8Array, reason: ReasonCode, note: string)
 
 describe("protocol constants", () => {
   it("matches the documented version and rates", () => {
-    // v4 (Phase 5): combat — NETWORK_PROTOCOL.md §10.
-    assert.equal(PROTOCOL_VERSION, 4);
+    // v5 (Phase 5): where a hit landed and which way a killing round went — NETWORK_PROTOCOL.md §10.
+    assert.equal(PROTOCOL_VERSION, 5);
     assert.equal(SIM_HZ, 60);
     assert.equal(SNAPSHOT_HZ, 20);
     assert.equal(MAX_FRAME_BYTES, 8192);

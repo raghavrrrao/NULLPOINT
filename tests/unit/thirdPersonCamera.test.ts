@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import * as THREE from "three";
 
+import { viewDirection } from "../../packages/shared/src/combat/shot.ts";
 import { CAMERA_CONFIG } from "../../packages/shared/src/constants/camera.ts";
 import type { PhysicsWorld } from "../../packages/client/src/physics/PhysicsWorld.ts";
 import { ThirdPersonCamera } from "../../packages/client/src/render/ThirdPersonCamera.ts";
@@ -31,17 +32,27 @@ interface Solid {
 class WallWorld {
   readonly solids: Solid[] = [];
 
-  sweepSphere(origin: Vec, direction: Vec, radius: number, maxDistance: number): { distance: number } | null {
+  sweepSphere(
+    origin: Vec,
+    direction: Vec,
+    radius: number,
+    maxDistance: number,
+  ): { distance: number; normal: Vec } | null {
     let nearest: number | null = null;
+    let axis: Solid["axis"] = "x";
     for (const solid of this.solids) {
       const start = origin[solid.axis];
       const along = direction[solid.axis];
       let distance: number | null = null;
       if (start + radius >= solid.bound) distance = 0;
       else if (along > 1e-9) distance = (solid.bound - radius - start) / along;
-      if (distance !== null && distance <= maxDistance && (nearest === null || distance < nearest)) nearest = distance;
+      if (distance !== null && distance <= maxDistance && (nearest === null || distance < nearest)) {
+        nearest = distance;
+        axis = solid.axis;
+      }
     }
-    return nearest === null ? null : { distance: nearest };
+    if (nearest === null) return null;
+    return { distance: nearest, normal: { x: axis === "x" ? -1 : 0, y: 0, z: axis === "z" ? -1 : 0 } };
   }
 }
 
@@ -52,18 +63,25 @@ function rig(world: WallWorld): { camera: ThirdPersonCamera; view: THREE.Perspec
   return { camera, view };
 }
 
+/** Between the centre of the picture and the player's aim, radians. */
+function offAim(camera: ThirdPersonCamera, view: THREE.PerspectiveCamera): number {
+  view.updateMatrixWorld(true);
+  const { x, y, z } = viewDirection(camera.viewYaw, camera.viewPitch, { x: 0, y: 0, z: 0 });
+  return view.getWorldDirection(new THREE.Vector3()).angleTo(new THREE.Vector3(x, y, z));
+}
+
 /** Runs `count` 60 Hz frames with the feet where `feet(i)` puts them, and records the camera. */
 function run(
   camera: ThirdPersonCamera,
   view: THREE.PerspectiveCamera,
   count: number,
   feet: (frame: number) => Vec,
-): { position: THREE.Vector3; boom: number; lift: number; feet: Vec }[] {
+): { position: THREE.Vector3; boom: number; offAim: number; feet: Vec }[] {
   const out = [];
   for (let i = 0; i < count; i++) {
     const at = feet(i);
     camera.update(at.x, at.y, at.z, config.pivotHeight, FRAME);
-    out.push({ position: view.position.clone(), boom: camera.boomDistance, lift: camera.lift, feet: at });
+    out.push({ position: view.position.clone(), boom: camera.boomDistance, offAim: offAim(camera, view), feet: at });
   }
   return out;
 }
@@ -84,7 +102,7 @@ describe("third-person camera: shoulder", () => {
     for (const frame of frames) {
       // Nothing is behind the character, so the boom has all of its length.
       assert.ok(frame.boom > config.distance * 0.98, `boom ${frame.boom.toFixed(2)} m`);
-      assert.ok(frame.lift < 1e-3, `lift ${frame.lift.toFixed(3)} rad`);
+      assert.ok(frame.offAim < 1e-3, `the view is ${frame.offAim.toFixed(3)} rad off the aim`);
       // And the camera stays clear of the wall face by its own radius.
       assert.ok(frame.position.x <= 0.6 - config.collisionRadius + 1e-9, `camera x ${frame.position.x.toFixed(3)}`);
     }
@@ -135,7 +153,7 @@ describe("third-person camera: shoulder while aiming", () => {
   });
 });
 
-describe("third-person camera: anti-corner lift", () => {
+describe("third-person camera: backed into a wall", () => {
   /** A wall behind the character placed so the boom gets `room` metres. */
   function wallBehindFor(room: number): Solid {
     return { axis: "z", bound: (room + config.collisionPadding) * Math.cos(-0.12) + config.collisionRadius };
@@ -148,18 +166,20 @@ describe("third-person camera: anti-corner lift", () => {
     camera.snapTo(0, 0, 0, config.pivotHeight);
     const last = run(camera, view, 120, () => ({ x: 0, y: 0, z: 0 })).at(-1);
     assert.ok(last !== undefined);
-    assert.ok(last.lift < 0.01, `lift ${last.lift.toFixed(3)} rad with 2 m of room`);
+    assert.ok(last.offAim < 1e-3, `the view is ${last.offAim.toFixed(3)} rad off the aim with 2 m of room`);
     assert.ok(Math.abs(last.boom - 2.0) < 0.01, `boom ${last.boom.toFixed(2)} m`);
   });
 
-  it("still lifts over the character when backed into a wall", () => {
+  it("does not tilt it with no room at all either, and stays this side of the wall", () => {
+    // It used to: the boom swung overhead and took the view with it, up to 69°
+    // away from where the player was aiming (first two-browser playtest).
     const world = new WallWorld();
     world.solids.push(wallBehindFor(0.3));
     const { camera, view } = rig(world);
     camera.snapTo(0, 0, 0, config.pivotHeight);
     const last = run(camera, view, 60, () => ({ x: 0, y: 0, z: 0 })).at(-1);
     assert.ok(last !== undefined);
-    assert.ok(last.lift > 0.3, `lift ${last.lift.toFixed(3)} rad`);
+    assert.ok(last.offAim < 1e-3, `the view is ${last.offAim.toFixed(3)} rad off the aim`);
     assert.ok(last.position.z < (wallBehindFor(0.3).bound - config.collisionRadius) + 1e-9, "never beyond the wall");
   });
 });

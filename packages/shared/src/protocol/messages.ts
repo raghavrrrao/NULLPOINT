@@ -197,6 +197,8 @@ export interface HitEvent {
   /** 1 body, 2 head (`HitZone`). */
   readonly zone: number;
   readonly killed: boolean;
+  /** Where the round struck, as the server resolved it (v5). */
+  readonly point: Vec3;
 }
 
 /** `DAMAGED`: you were struck. */
@@ -220,6 +222,8 @@ export interface DeathEvent {
   readonly headshot: boolean;
   /** Until the victim respawns, ms. */
   readonly respawnMs: number;
+  /** The yaw the killing round was fired along, radians, quantised on the wire (v5). For drawing the fall. */
+  readonly shotYaw: number;
 }
 
 /** `RESPAWN`: a player was placed at a spawn, with full health and ammunition. */

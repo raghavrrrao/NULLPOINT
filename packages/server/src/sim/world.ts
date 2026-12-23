@@ -65,6 +65,7 @@ export class ServerCharacterPhysics implements CharacterPhysics {
 
   placeCapsule(centre: Readonly<Vec3>): void {
     this.character.body.setTranslation(centre, true);
+    this.world.propagateModifiedBodyPositionsToColliders();
   }
 
   sweepUpBlocked(origin: Readonly<Vec3>, radius: number, distance: number): boolean {

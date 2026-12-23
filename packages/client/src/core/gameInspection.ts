@@ -1,4 +1,4 @@
-import { PLAYER_CONFIG, formatAmmo, wrapAngle } from "@nullpoint/shared";
+import { PLAYER_CONFIG, formatAmmo, viewDirection, wrapAngle } from "@nullpoint/shared";
 import * as THREE from "three";
 
 import type { AudioSystem } from "../audio/AudioSystem.ts";
@@ -8,6 +8,7 @@ import type { CombatBot } from "../entities/CombatBot.ts";
 import type { Player } from "../entities/Player.ts";
 import type { PlayerCombatant } from "../entities/PlayerCombatant.ts";
 import type { MapDefinition, SpawnPoint } from "../map/types.ts";
+import type { CharacterFade } from "../render/CharacterFade.ts";
 import type { HitboxView } from "../render/HitboxView.ts";
 import type { Renderer } from "../render/Renderer.ts";
 import type { ThirdPersonCamera } from "../render/ThirdPersonCamera.ts";
@@ -40,6 +41,7 @@ export interface GameParts {
   readonly combatant: PlayerCombatant;
   readonly bots: readonly CombatBot[];
   readonly characterSource: string;
+  readonly characterFade: CharacterFade;
   readonly hitboxes: HitboxView;
 }
 
@@ -60,6 +62,12 @@ function nearestSpawnId(parts: GameParts): string {
   return best;
 }
 
+/** Between where the drawn view points and where the player aims, radians: what a shot would miss the crosshair by. */
+function offAim(view: THREE.Camera, camera: ThirdPersonCamera): number {
+  const aim = viewDirection(camera.viewYaw, camera.viewPitch, { x: 0, y: 0, z: 0 });
+  return view.getWorldDirection(new THREE.Vector3()).angleTo(new THREE.Vector3(aim.x, aim.y, aim.z));
+}
+
 /**
  * Everything the development hooks can read. Not part of the production
  * bundle — see `main.ts`.
@@ -77,7 +85,9 @@ export function inspectGame(parts: GameParts): Record<string, unknown> {
     cameraYaw: camera.yaw,
     cameraPitch: camera.pitch,
     cameraBoom: camera.boomDistance,
-    cameraLift: camera.lift,
+    cameraRise: camera.rise,
+    cameraOffAim: offAim(renderer.camera, camera),
+    characterOpacity: parts.characterFade.opacity,
     lookSensitivity: camera.lookSensitivity,
     lookSettings: parts.lookSettings.settings,
     cameraPosition: renderer.camera.position.toArray(),

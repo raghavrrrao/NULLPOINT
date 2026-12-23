@@ -147,6 +147,49 @@ describe("a freshly built world", () => {
   }
 });
 
+/**
+ * The capsule changes height in the middle of a tick, before the solve. The
+ * controller solves from the collider, and one still standing where the taller
+ * capsule had its centre left the crouched one hanging above the floor: the
+ * whole of that tick's downward push went through, 33 mm into the floor with
+ * every press, until the player could not move.
+ */
+describe("crouching", () => {
+  for (const map of [TRAINING_GAMEPLAY, MAP01_GAMEPLAY]) {
+    it(`leaves the feet on the floor of ${map.id}, however often it is done`, async () => {
+      const { client, clientPhysics, server, serverWorld } = await pair(map);
+      const intent = createMoveIntent();
+      let sequence = 0;
+      const tick = (buttons: number): void => {
+        const command = createInputCommand(++sequence, buttons, server.state.yaw, 0);
+        server.applyCommand(command, SIM_DT);
+        serverWorld.syncColliders();
+        client.advance(intentFromCommand(command, AIM, intent), SIM_DT);
+        clientPhysics.syncColliders();
+        assertSameState(client.state, server.state, `sequence ${sequence}`);
+      };
+      for (let i = 0; i < 60; i++) tick(0);
+      const floor = server.state.position.y;
+
+      for (let press = 1; press <= 10; press++) {
+        for (const buttons of [Button.Crouch, 0]) {
+          for (let i = 0; i < 12; i++) {
+            tick(buttons);
+            const sunk = floor - server.state.position.y;
+            assert.ok(Math.abs(sunk) < 0.002, `press ${press}, crouch ${buttons === 0 ? "released" : "held"}: ${(sunk * 1000).toFixed(1)} mm into the floor`);
+            assert.ok(server.state.grounded, `press ${press}: off the ground`);
+          }
+        }
+      }
+
+      server.dispose();
+      serverWorld.dispose();
+      client.dispose();
+      clientPhysics.dispose();
+    });
+  }
+});
+
 for (const map of [TRAINING_GAMEPLAY, MAP01_GAMEPLAY]) {
   describe(`simulation parity on ${map.id}`, () => {
     it("client prediction and server authority agree exactly on every tick", async () => {

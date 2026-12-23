@@ -1,11 +1,11 @@
 # PROJECT_STATUS.md — NULLPOINT
 
-**Last updated:** 2026-12-22
-**Current phase:** Phase 5 — Combat 🔄 **in progress**, started 2026-12-21 on
-the developer's go-ahead, on branch `feat/phase5-combat`.
-**Previous phase:** Phase 4 — Networked Movement ✅ **formally complete**
-(2026-12-21). The developer accepted it after their two-browser playtest, which
-ticked the two feel criteria and confirmed the four playtest fixes.
+**Last updated:** 2026-12-23
+**Current phase:** none in progress. Next is Phase 6 — World Foundation and Asset
+Pipeline ⛔: its plan is agreed, and it starts only when the developer says so.
+**Previous phase:** Phase 5 — Combat ✅ **formally complete** (2026-12-23). The developer
+accepted it after two two-browser playtests. Its known limitations are listed at the end
+of its section.
 
 > **Phase naming (Q23, decided 2026-12-19).** The roadmap's **Phases 1–10 are
 > the only phase numbers.** A *session* is a subdivision of a phase, never a
@@ -41,8 +41,9 @@ ticked the two feel criteria and confirmed the four playtest fixes.
 | — | *Interim:* Map 01 — Playable Combat Map | ✅ Complete |
 | 3 | Server Core & Transport — Sessions A, B, C, D | ✅ Complete |
 | 4 | Networked Movement — **first playable multiplayer** | ✅ Complete — accepted by the developer 2026-12-21 |
-| 5 | Combat | 🔄 In progress — started 2026-12-21 |
-| 6 | Match Flow | ⛔ Not started |
+| 5 | Combat | ✅ Complete — accepted by the developer 2026-12-23 |
+| 6 | World Foundation & Asset Pipeline — first map IRON VEIL | ⛔ Not started — plan agreed 2026-12-23 |
+| — | Match Flow (was Phase 6) | ⛔ To be scheduled |
 | 7 | Firebase Identity & Persistence | ⛔ Not started |
 | 8 | Assets & Content | ⛔ Not started |
 | 9 | Polish — audio, UI, performance | ⛔ Not started |
@@ -217,7 +218,9 @@ and `minDistance` is a small floor that is itself capped by the contact distance
 
 ### Known limitations
 
-- **A player pressed flat against a tall wall still gets a close, steeply
+- *Superseded 2026-12-23, with the next two: the camera no longer goes overhead or
+  tilts, and the character fades (Phase 5, the first two-browser playtest).*
+  **A player pressed flat against a tall wall still gets a close, steeply
   overhead camera** (boom ≈ 0.4–0.5 m at the capsule's contact limit). With only
   ~0.36 m between the pivot and the wall, and a 0.22 m probe sphere, no camera
   position exists that is both further back and outside the wall. The camera
@@ -1617,7 +1620,7 @@ frame is 28* after the server was believed to have been restarted.
 - **Camera feel is the developer's to judge** (A-12). Stair smoothing is
   measured in unit tests; the software-rendered browser tests run too slowly to
   show it. In a pocket too tight for any distance, the camera still lifts, by
-  design.
+  design (*superseded 2026-12-23: it does not any more, Phase 5*).
 - **Look settings are per browser**, not per account, and live only on the pause
   overlay. There is no invert-Y. Unadjusted movement is a Chromium feature;
   elsewhere the operating system's acceleration still applies.
@@ -1628,7 +1631,7 @@ frame is 28* after the server was believed to have been restarted.
 
 ---
 
-## Phase 5 — Combat 🔄 *in progress, started 2026-12-21*
+## Phase 5 — Combat ✅ *formally complete 2026-12-23; started 2026-12-21*
 
 **Goal:** Shooting that is server-decided and feels fair to the shooter.
 
@@ -1673,14 +1676,16 @@ scenarios when the plan was approved (2026-12-21):
 - [x] **6.** The ammunition and reload state the HUD shows equal the server's, including after a reload and after a respawn. *"ammunition and reload stay in step with the server"; the kill test reads the ammunition HUD after the respawn refill.*
 - [x] **7.** A frozen or suspended tab, a reconnect or a resume duplicates no shot, damage or ammunition. *"a frozen page comes back with no shot, damage or round duplicated" (browser); suspension and reports not carried to a new connection (integration).*
 - [x] **8.** Malformed, oversized, out-of-range and flooding `C_SHOT` and `C_INPUT` traffic is refused with the documented reason; a shot report with no shot behind it is ignored.
-- [x] **9.** Lag compensation verified: at 150 ms simulated latency, a shot on a running target that connects on the shooter's screen registers. The 300 ms rewind clamp is tested at, and 1 ms past, its boundary. *`combatClient.test.ts` (running target, 150 ms behind) and the clamp in `combat.test.ts`; in two real browsers through a 150 ms relay, 9 of 9 aimed taps that connected on the shooter's screen registered (Measured, below).*
+- [x] **9.** Lag compensation verified: at 150 ms simulated latency, a shot on a running target that connects on the shooter's screen registers. The 300 ms rewind clamp is tested at, and 1 ms past, its boundary. *`combatClient.test.ts` (running target, 150 ms behind) and the clamp in `combat.test.ts`; in two real browsers through a 150 ms relay, 23 of 24 aimed taps that connected on the shooter's screen registered, over three runs; the one miss was not explained (Measured, below).*
 - [x] **10.** Damage, death and the 3 s respawn round-trip in a two-browser Playwright test. *The kill test; measured 2.92–3.09 s from death screen to respawn.*
 - [x] **11.** Every new message type has round-trip and malformed-input tests; `NETWORK_PROTOCOL.md` updated, `PROTOCOL_VERSION` bumped, changelog entry written.
 - [x] **12.** Movement prediction parity is unchanged with combat running: 0 corrections in the 8-player parity test. The one correction expected at each respawn is documented. *`combatClient.test.ts` full room: no unexplained correction, one per respawn elsewhere, at most one per death (`NETWORK_PROTOCOL.md` §5.3).*
 
-Every technical criterion has its evidence (2026-12-22). Phase 5 is still **not
-complete**: it closes only when the developer has played it and accepts it —
-"hits register where I aim" is a judgement no test can make.
+Every technical criterion had its evidence on 2026-12-22. What no test can judge was the
+developer's to decide. Their first two-browser playtest (2026-12-23) found the camera and
+the rifle hold wanting. Their second confirmed combat, movement and the hold, and asked
+for better deaths and for blood. **They accepted Phase 5 on 2026-12-23**, with the
+limitations below known and left as they are.
 
 ### Progress
 
@@ -1878,6 +1883,8 @@ complete**: it closes only when the developer has played it and accepts it —
     wall is drawn upright, and the first version, from velocity, put their
     head 10–20 cm low. The client's interpolator computes the same speed for
     the remote it draws, and the rewind no longer reads velocity at all.
+    *Superseded 2026-12-23:* the gait follows an eased stride, not the speed
+    of the instant (*Where rounds land*, below).
   - *No protocol change*: positions were already in every snapshot.
   - *Tests first.* Unit fixtures from the measured heads (failed before the
     values), gait thresholds, rewind parity on gait over a winding path that
@@ -1929,7 +1936,7 @@ complete**: it closes only when the developer has played it and accepts it —
   every time. Respawns now take the free spawn furthest from the nearest
   other player (`spawnPlacement.ts` `safestFirst`, server-side; A-13); joins
   keep round-robin (A-8). Test-first: a room-level test failed at 2.24 m from
-  the killer and now finds the far spawn on two successive deaths; four unit
+  the killer and now finds the far spawn on two successive deaths; three unit
   tests cover the ordering. Reversing the sort was caught by both.
 - **The F3 debug panel is development-only (2026-12-22).** It showed only the
   local player's own state — frame timing, renderer counts, own position and
@@ -1944,7 +1951,8 @@ complete**: it closes only when the developer has played it and accepts it —
 - **Bundle-size warning, investigated — deferred.** The single JS chunk is
   3.56 MB (1.31 MB gzip). From its source map: Rapier's compat build, whose
   WebAssembly is embedded as base64, is 2.79 MB (78 %); three.js 0.46 MB
-  (13 %); all of NULLPOINT's own code about 1 %. The character's PNG
+  (13 %); NULLPOINT's own code 5 %, with 4 % unattributed (corrected
+  2026-12-23: this said 1 %, from its largest modules alone). The character's PNG
   textures are ~12 MB, ten times the script download. Today's impact is a
   local, one-off load. Recommendation: no change now. In Phase 8, KTX2
   textures remove most of the download. At hosting (Phase 10), split three
@@ -1959,7 +1967,7 @@ complete**: it closes only when the developer has played it and accepts it —
   passes, with the 500 kB chunk warning explained above.
 - **Full browser suite, after every change above**: **158 passed, 1 failed,
   0 skipped** of 159, 39.6 min, one worker. The failure is map01 "the player
-  can cross the map" (3.24 m of 5 m), the known frame-count test below. All
+  can cross the map" (3.24 m of 5 m), explained below. All
   six tests that had timed out in the earlier run passed, untouched: camera
   look 34–36 s, "an empty magazine prevents firing" 15.6 s, "a full combat
   loop" 31.4 s, "east stairs" 42 s.
@@ -1976,7 +1984,7 @@ complete**: it closes only when the developer has played it and accepts it —
     walking 9.6/9.8 against 9.5/9.5, the same draw calls. The machine was at
     99 % CPU, so this is load against tight budgets under SwiftShader, not a
     Phase 5 cost. No timeout was raised;
-  - *map01 "the player can cross the map"* — the known frame-count failure;
+  - *map01 "the player can cross the map"* — the jump defect explained below;
   - *multiplayer "a remote player idles with their arms at their sides"* —
     obsolete since remote players carry the rifle; replaced as above;
   - *the 8 that did not run* — the rest of `multiplayer.spec.ts`, which runs
@@ -2007,16 +2015,20 @@ GPU at 60 fps would show, not a measurement of it.
 - *Hit registration.* An in-page trigger tapped in the frame the drawn
   chest was within 15 cm of the crosshair ray (0–14.8 cm measured). Each
   server HIT was attributed to its tap. Aimed: hip spread (0.038 rad, ~23 cm at
-  6 m) can miss a 28 cm body fairly.
+  6 m) can miss a 28 cm body fairly. *Corrected 2026-12-23:* the table shows
+  the last of five runs. Over every aimed run it was 21 of 21 on a clean link
+  and 23 of 24 at 150 ms; the one miss, with the crosshair on the chest, was
+  not explained. Two earlier runs from the hip gave 7 of 9 at 150 ms.
 - *Corrections.* The shooter's movement: 0 in every run. The target's: 1–5,
-  against 7–25 departures logged by the room (≤ 1 per departure, the Phase 4
+  against 6–25 departures logged by the room (≤ 1 per departure, the Phase 4
   rule). Weapon corrections: 0.
 - *Agreement.* Each player's own health, their HUD and the other's view of
   them agreed at every check; the predicted ammunition equalled the HUD and
   the server's shot count equalled the shooter's.
-- *Frame pacing.* 10–12 fps, median 84–101 ms, p95 118–178 ms per page,
-  SwiftShader at 960 × 540. One run fell to 6.5 fps while the relay and the
-  server shared the test process. Not representative of a GPU.
+- *Frame pacing.* 9–12 fps, median 83–113 ms, p95 118–178 ms per page,
+  SwiftShader at 480 × 270. At 150 ms, three of the five runs fell to 6.4–6.8 fps;
+  the cause was not established. Not representative of a GPU. (Corrected
+  2026-12-23: this said 960 × 540 and one run.)
 
 ### Presentation review (screenshots, 2026-12-22)
 
@@ -2042,12 +2054,410 @@ GPU at 60 fps would show, not a measurement of it.
   - on the training map's single spawn, a respawn still lands 1.2–2.4 m from
     anyone standing on it — MAP01 has four.
 
+### First two-browser playtest: the camera, the rifle hold and where rounds land (2026-12-23)
+
+The developer played Phase 5 in two browsers and recorded it. Each player sees
+the other, shots register, two headshots or four body shots kill, and death and
+respawn work. The recording also showed two presentation problems: the camera
+near walls (high priority), and how the characters hold their rifles. Checking
+that the new hold had cost no accuracy then turned up six defects in where rounds
+land. All of this was worked on and tested as below, and accepted with the phase. Two of
+the fixes are in code the game server runs, so it has to be restarted for them.
+
+"Before" is the checkpoint commit `1d8eff6`.
+
+#### The camera near walls
+
+*What was wrong.* Finding walls worked. What the camera did about them did not:
+
+1. With less than 1.5 m of room, the "anti-corner lift" swung the camera overhead
+   and tilted the view down with it.
+2. The command still carried the player's own pitch. With their back to a wall,
+   shots went 69° away from the crosshair.
+3. Nothing hid the player's own body when the camera was up against it.
+4. The boom shortened in the one frame a wall arrived in.
+5. A wall on the right took the shoulder offset, which left the character's head
+   under the crosshair.
+
+*What it does now* is in `ARCHITECTURE.md` §4.2. Its values are assumption A-12.
+
+*Measured* over 82 minutes of scripted play on MAP01, at 60 frames a second, with
+the same input to both cameras:
+
+| | Before | Now |
+| --- | --- | --- |
+| Moves of more than 0.25 m in one frame, per minute | 37.6 | 5.8 |
+| More than 0.5 m, per minute | 12.5 | 0.23 |
+| More than 1 m, per minute | 7.1 | 0.07 |
+| Largest move in one frame | 3.56 m | 1.94 m |
+| Largest once the input had been steady for 0.4 s | 3.56 m | 1.07 m |
+| Nearest to a surface | 0.06 m | 0.22 m |
+| View turned away from the aim, at worst | 96° | 0° |
+| Time with the boom under 1.5 m | 12.4 % | 19.8 % |
+| Closings that pause half-way, per minute | 1.3 | 5.8 |
+
+In the browser, by how much of the screen the character covers:
+
+| Standing | Before | Now |
+| --- | --- | --- |
+| Back to a wall or a pillar | 15.9 %, view 69° off the aim | 0 %, on the aim |
+| In a corner, walls behind and on the right | 10.3 %, crosshair covered | 0 %, crosshair clear |
+| Wall on the right | 1.1 %, crosshair covered | 1.1 %, crosshair clear |
+| Crouched, back to 1 m cover | view 69° off the aim | 0.9 %, full 3.5 m boom |
+
+*What still moves more than 0.5 m in one frame.* It happened 19 times in the 82
+minutes, and every one is expected:
+
+- 15 came within 0.22 s of a sudden change of input: a turn or a reversal that put
+  a wall right behind the player.
+- 2 were 0.5 m sideways. A wall's end appeared within half a metre of the right
+  shoulder, and the shoulder offset went at once.
+- 2 came while rounding a corner, one of them at a sprint.
+
+At its limit of 12 m/s the camera needs 0.27 s to close the whole boom. Given less
+warning than that, it either cuts or goes through the wall, and it cuts. The way to
+provoke it is a fast turn beside a wall. Touching one, a 90° turn in 0.8 s moves it
+0.39 m at most (2.01 m before) and a 180° turn in 0.5 s 1.34 m (3.01 m). From 1.5 m
+away or more it stays within 0.56 m. Flicking the view up at 286°/s with a 2 m block
+behind still cuts by 1.94 m.
+
+*The situations the developer listed:*
+
+| | Largest move in one frame | Before |
+| --- | --- | --- |
+| Looking all the way up and down at 115° a second, beside every kind of obstacle | 0.20 m | 2.5 m |
+| 450 drops off the deck | 0.26 m | 2.78 m |
+| 50 minutes of hugging walls, turning naturally | 1.51 m; over 0.5 m 0.8 times a minute | 3.52 m; 15.5 |
+
+Backing into walls, corners, pillars, jumping beside cover, aiming near walls and
+recovery are each covered by tests.
+
+*Costs and limits:*
+
+- The boom is short for more of the time, and sometimes closes in two steps (the
+  table's last two rows). It closes early and opens late, which is the price of not
+  cutting.
+- With the camera 0.5–0.7 m away, the half-faded character still covers 8–12 % of
+  the screen.
+- Crouched behind 1 m cover, the camera sees over it and the muzzle does not, so
+  the shot hits the cover. That is the rule in `ARCHITECTURE.md` §5.5, but nothing
+  on screen says so.
+
+*Tests.* `tests/integration/cameraCollision.test.ts` drives the real camera and
+character over MAP01's real colliders at a fixed 60 Hz, without a browser: 32
+tests, 28 of which fail on the previous camera (3 of those only because what they
+test did not exist). Fourteen deliberate defects were each caught. Assertions that
+required the old lift now require the opposite, a view within 0.001 rad of the aim
+(`gameplay.spec.ts`, `map01.spec.ts`, `thirdPersonCamera.test.ts`).
+
+#### The rifle hold
+
+*What was wrong:*
+
+- Both hands took the rifle's own orientation, with the wrist and not the palm on
+  the grip. The left grip was inside the magazine, the stock was in the
+  breastbone, and the fingers never closed.
+- **The torso and head pitched the wrong way on the shipped character.** Aiming up
+  turned the face *down*, and recoil threw the shoulders forward. The placeholder
+  was right. The two browser tests of it read the bones' own numbers, which agreed
+  with the mistake, so they passed. They now measure where the chest and face
+  point; their thresholds are unchanged.
+
+*What it does now* is in `ARCHITECTURE.md` §4.6, *Holding the rifle*. The model
+file, the hit volumes, the damage and the protocol are unchanged.
+
+Over all six stances and the whole vertical aiming range:
+
+| | Before | Now |
+| --- | --- | --- |
+| Palm off its grip | 55–72 mm | 0 |
+| Worst wrist bend | 100–120° | 79° |
+| Elbow bent sideways | 81–86° | 0° |
+| Head inside the rifle | at some angles | never |
+| Face at a level aim, below level | 31–36° | 4° standing, 11° running, 12° crouched, 17° sprinting |
+| Drawn head off its hit volume, looking far up or down | 13–20 cm | at most 6.5 cm |
+| Cost per player per frame (Node) | 20 µs | 31 µs |
+
+The character keeps their proportions: the pose turns joints and does nothing else,
+which a test now holds it to.
+
+*Limits.* Everyone still looks the same, and like a bodybuilder: that is the
+model, and replacing it is Phase 8's. A palm sinks up to 24 mm into the rifle, the
+fingers up to 14 mm, and the stock up to 27 mm into the shoulder. The skeleton has
+no forearm twist joints, and the skin at the shoulder stretches 2.3–2.5 times at
+worst (2.2 before, 1.9 in the bare model). The reload and death poses are still
+interim.
+
+*Tests.* `characterPose.test.ts` loads the shipped glTF in Node with the real
+loader and measures palms, fingers, elbows, wrists, gaze, the barrel and the head
+against its hit volume (12 tests); `armIK.test.ts` has 4. Eighteen deliberate
+defects were each caught.
+
+#### Where rounds land
+
+The sizes of the hit volumes, the damage and the protocol are unchanged. Each defect
+got a failing test first:
+
+| Found | What it did | Now |
+| ----- | ----------- | --- |
+| Other players were not stood on the floor, only the local one | A sprinter was drawn floating. About half of the rounds aimed at the middle of their drawn head missed | Everyone is |
+| The head volume followed the speed of the instant | For 0.1–0.2 s after every start, stop, turn or landing at a sprint it stood up, up to 23 cm from the head the shooter saw. Someone who dodged was harder to hit than they looked | It follows an eased stride, as the drawn body does |
+| Every crouch pushed the player 33 mm into the floor (since Phase 4) | Drawn and hit that much too low | The capsule's collider moves with it at once |
+| A landing at a run, a sprint or a crouch stood the character up first | The drawn head was 20 cm off for a third of a second | Only someone who comes down standing or walking plays the landing |
+| A crouch in mid-air was drawn upright | Up to 45 cm off | Drawn crouched |
+| Firing from a sprint left the rifle low across the body | The drawn muzzle was 83 cm from where the server fires, the barrel 41° off the shot | A shot brings the rifle up for half a second |
+
+*Checked afterwards:*
+
+| | Result |
+| --- | --- |
+| Two browsers, single aimed rounds at the middle of the other player's drawn head, in all eleven movement states | 337 of 348 did 50, 6 did 25, 5 missed |
+| The same at the drawn chest | 68 of 68 did 25 |
+| Where the shooter saw the other player, against where the server looked | position 0.1 cm apart on average, 1.7 cm at most; facing the same |
+| The player's own drawn head against its volume, median | 1.0–2.3 cm, 5.3 cm at worst |
+| The crosshair against the server's shot, at 29 rounds over MAP01 | direction within 0.002°, passing within 1 mm of the crosshair |
+
+- *The crosshair.* Every one of the 29 rounds landed within the rifle's own spread.
+  Four stopped at 1 m cover that the camera sees over and the muzzle does not.
+- *The rounds that did not do 50.* All 11 were at someone running or sprinting, on
+  the ground or jumping, who turned back about once a second. Nine were traced. In
+  eight the target was changing pace, with the head volume 5–18 cm from the drawn
+  head; two of those hit the back of someone facing away (*Limits*, below). In the
+  ninth the two were 2.5 cm apart, and its facing was not recorded. The pages drew
+  about 10 uneven frames a second; at a steady 15 or 60 the gap stays within 11 cm.
+- *The same check before the stride fix*, at a player who runs, sprints and turns
+  back: of 72 rounds, 54 did 50, 5 did 25 and 13 missed (18 %). After it, of 168:
+  160, 5 and 3 (2 %).
+- *The muzzle that is drawn against the one the server fires from*, at a level aim:
+  13 cm aiming (17 before), 23 from the hip (18), 10 crouched (8), 24 crouched and
+  aiming (29), 41 running (35), about 39 firing from a sprint (about 70). It is
+  where the tracer starts on screen; what is hit is decided from the nominal one.
+
+*Limits:*
+
+- **Going into or out of a crouch**, the volume changes at once and the body takes
+  about 0.1 s. A round at the drawn head can miss in between.
+- **From behind, the top of the body starts just under the head**, so rounds a
+  little low count as body hits. At 8 to 20 m from directly behind, that is up to
+  16 % of rounds aimed at the exact middle of a standing player's head, and 27–40 %
+  of a crouched one's.
+- **Where someone looks is not sent**, only which way their body faces. The body
+  follows the aim after up to 48° aiming and 85° from the hip, so a player who
+  stands still and looks aside is seen pointing the rifle elsewhere. Sending it
+  would change the protocol.
+- **From the hip, the barrel follows only part of the pitch**, as before: 11° off
+  the shot at a level aim.
+
+*Tests.* `tests/integration/remoteCharacter.test.ts` (31) puts a player simulated by
+the server's own code in front of a real `RemotePlayer`, and fires at what is drawn.
+The stride has unit tests in `lagCompensation.test.ts`, whose rewind-parity path was
+slowed so that it still visits all three gaits. Nine deliberate defects in the stride,
+and two in raising the rifle, were each caught.
+
+#### The red edges
+
+Only networked play hid the damage vignette, so the single-player sandbox was tinted
+red from the first frame. Fixed in the page's CSS. Confirmed in play with two
+browsers: one flash for each hit taken, and none at full health, at 25 health, while
+dead or after the respawn. The low-health bar works by itself. Two browser tests hold
+it to that (`smoke.spec.ts`, `multiplayer-combat.spec.ts`).
+
+#### Found, not fixed: movement
+
+These are in the movement code that the client and the server share, not in what the
+playtest reported, so they wait for the developer's word:
+
+- **A jump beside a wall can stop short.** `commitMovementResult`
+  (`shared/src/sim/movement.ts`) ends a jump when Rapier returns less upward movement
+  than was asked for, meant for ceilings. Sliding up a *wall*, Rapier comes back up to
+  0.05 mm short, so the wall counts as a ceiling. Full-height jumps: 50 of 50 in the
+  open, 12 of 50 against 1 m cover. Counting only a shortfall of 10 % or more gave 50
+  of 50 everywhere in a scratch copy, with the movement and parity tests passing.
+- **Running can stop dead for about half a second.** The push that holds a player to
+  the ground is 33 mm a tick, more than the controller's 20 mm skin, so running dips
+  the capsule into the floor, and now and then it catches. On MAP01 that is once in
+  about two minutes of running, for 0.48 s on average and 0.78 s at worst. A jump frees
+  it. The Phase 5 checkpoint does the same.
+- **The deck can only be reached by jumping.** The 1 m railings run right across the
+  top of the ramp and of the stairs, so walking up either ends against one. The layout
+  is the developer's call.
+
+#### Regression on the finished code
+
+- **Typecheck** clean. **Unit** 481/481. **Integration** 210/210. **Build** passes,
+  with the known 500 kB chunk warning and no development hooks in the bundle.
+- **Full browser suite**, one worker, nothing else running: **160 passed, 2 failed,
+  0 skipped** of 162, 38.6 min. All ten two-browser combat and hit-volume tests are
+  among those that passed. The two that failed were then run alone three times:
+  - *gameplay "sprint is faster than the default run"* (passed 2 of 3): a limitation
+    of the test. It takes the first frame whose state is SPRINT, which starts at
+    6.3 m/s, and requires more than 6.5. Someone speeding up from rest passes through
+    exactly 6.417 m/s on the seventh tick, the value it failed with both times. The
+    movement code is the checkpoint's. The test was left as it is.
+  - *map01 "the player can cross the map"* (passed 1 of 3): the jump defect above, a
+    real one, older than Phase 5.
+- *map01 "the east stairs"*, which had run into its 45 s limit beside other work,
+  passed in the suite and three times alone, in 42–44 s. It has little margin on this
+  machine.
+
+#### Manual check
+
+Restart the game server (`Ctrl+C`, then `npm run dev:server`), and check that
+`http://127.0.0.1:8080/health` shows a small `uptimeSeconds`. Reload both windows. Use
+two windows, not two tabs of one: a hidden tab stops drawing.
+
+*The camera (one window is enough):*
+
+1. *Wall behind.* Walk backwards into a tall wall until you stop. The camera should
+   close in over about half a second, the character fade away, and the view ahead stay
+   exactly where you were aiming. Shoot: the mark should be under the crosshair. Look
+   all the way up and down.
+2. *Letting go.* Walk forward again. The camera should ease back out over about a
+   second, without a jump.
+3. *Corner.* Do both again with walls behind you and on your right.
+4. *Pillars.* Strafe past one of the two tall pillars in the middle with the pillar
+   behind you, slowly and at a run. The camera should close in before the pillar gets
+   between you, and ease out after it.
+5. *A pillar's edge.* Stand so the pillar just covers the camera, hold the right mouse
+   button and make small corrections. The camera should not pump in and out.
+6. *Low cover.* Crouch with your back to a 1 m block. The camera should stay at its
+   full distance and look over it. Jump beside it.
+7. *Heights.* Go up and down the ramp looking around, jump the railing, and drop off
+   the open middle of the deck.
+8. *Known limit.* Flick round so that a pillar lands right behind you. That may still
+   cut once.
+
+*Shooting each other (two windows):*
+
+1. *Counts.* Two rounds to the head kill, or four to the body: standing, running,
+   sprinting, crouching and jumping.
+2. *Dodging.* One player sprints and keeps turning back; the other aims at the head. It
+   should be hit where it is drawn.
+3. *From a sprint.* Fire while sprinting, and watch from the other window: the rifle
+   should come up, and the tracer leave it.
+4. *The hold.* Look at the other player from the front and the side: standing, aiming,
+   looking far up and down, sprinting, crouching.
+5. *The screen's edges* should flash red when hit and at no other time, with little
+   health left and after a respawn too.
+
+To judge: is the camera too close for too much of the time, and is the fade distance
+right? Do rounds land where they are aimed at someone who moves?
+
+### Second two-browser playtest: deaths and blood (2026-12-23)
+
+The developer played it in two browsers and confirmed: remote players move
+correctly and are seen in both windows, being hit is shown correctly, the hold and
+position of the weapon look considerably better, and basic combat works. Two things
+were still wanted: a death that does not look like the normal pose, and blood.
+
+**What was wrong with deaths.** The server's side was sound: it decides the death,
+releases the dead player's buttons, times the respawn and tells everyone. The drawing
+was at fault. The standing character was tipped over whole, still gripping its rifle.
+New tests, run on that code, failed 12 times out of 13: it fell the same way wherever
+the shot came from, was 9.5 cm under the floor in the first frame measured, jerked the
+rifle 26 cm in one frame, and went on moving with the dead player's mouse.
+
+**Deaths now** (`ARCHITECTURE.md` §4.8, *Death as drawn*). The body jolts, the knees
+fold, and it falls the way the round was going, onto its back, or onto its face when
+hit from behind. It lies still until the respawn, with the rifle on the floor under its
+right hand. Every screen, the victim's own included, runs the same code: at rest, their
+joints agree to within 2 cm. A respawned player stands exactly as a new one. No
+ragdoll was needed.
+
+**Blood** (`combat/BloodEffects.ts`). A few drops and a small puff where the server says
+the round struck: 9 drops, gone within half a second; 26 and a larger puff for a kill,
+gone within 0.9 s. The shooter, the victim and everyone else see it. A miss makes none,
+and nothing is left on the ground.
+
+**Protocol v5**, approved by the developer before it was built (`NETWORK_PROTOCOL.md`
+§5.7, §10). The shooter was never told where their own round struck, and nobody was told
+which way a killing round went. `HIT` gained the point and `DEATH` the direction. What
+the server decides is unchanged. **The server and both pages must be restarted
+together.**
+
+**Checked:**
+
+- Typecheck clean. Unit 492/492, integration 225/225 (11 and 15 of them new). Build
+  passes, with no development hooks in it.
+- 18 deliberate faults, one at a time: all caught, three only after the tests were
+  tightened.
+- Cost in script for eight other players: 0.60 ms a frame alive and aiming, 0.54 falling,
+  0.53 lying. Blood with eight players firing and never missing: 0.03 ms a frame, two
+  draw calls at rest and nine at most. Measured without a GPU: the cost on the
+  developer's GTX 1650 has not been measured.
+- Full browser suite, one worker, nothing else running: **161 passed, 1 failed** of 162,
+  40.9 min. The failure is map01 "the player can cross the map" again, with 3.04 m
+  travelled: the jump defect under *Found, not fixed*. The two-browser hit, kill and wall
+  tests now also check the fall and the blood on both screens.
+- Looked at: the real model through four kinds of death, and a real kill in two browsers.
+
+**Limits:**
+
+- The body lies level. On a ramp, on stairs or over an edge, part of it can hang in the
+  air or go into the surface.
+- In a gap shorter than the body, about 1.85 m, it can still reach into a wall.
+- Blood on a *moving* player appears behind them. Measured and explained below.
+- The single-player sandbox has the new death but no blood. Its bot and targets are
+  dummies.
+
+**Why blood trails a moving player** (investigated 2026-12-23; accepted as it is).
+The server's point is right: it lies on the victim *as the shooter saw them*, about
+0.1 s ago and more with latency. Every screen draws it at that spot in the world after
+the victim has moved on. Measured with the real room, clocks and interpolation, 36 hits
+a case, as the mean distance from where it belongs on the drawn body:
+
+| Victim running (5.2 m/s) | 4 ms round trip | 80 ms | 150 ms |
+| ------------------------ | --------------- | ----- | ------ |
+| Shooter's screen | 0.10 m | 0.50 m | 0.85 m |
+| Onlooker's screen | 0.61 m | 1.00 m | 1.36 m |
+| Victim's own screen | 1.19 m | 1.95 m | 2.70 m |
+| *Onlooker, if drawn on arrival* | *0.10 m* | *0.50 m* | *0.85 m* |
+
+A sprint is about 1.6 times worse. Two remedies:
+
+- *Timing alone:* draw the splash as soon as the event arrives. No protocol change. It
+  helps onlookers as the last row shows, does nothing for the shooter, and puts the blood
+  about 0.1 s before its tracer.
+- *Recommended: place it on the body.* The server also sends who was hit and where the
+  point was relative to their feet when it was struck. Each screen draws it at the
+  victim's feet as drawn there, plus that offset, and ends the tracer there. It is still
+  the server's hit. By construction the error goes at any latency, except a small one when
+  the victim turns or crouches in between; this has not been built or measured. Needs protocol v6: `SHOT` 21 → 29
+  bytes, `HIT` 20 → 26. At most 0.1 KiB/s more per firing player per recipient. **Not part
+  of Phase 5**, and not to be built until the developer asks for it.
+
+**To check by hand** (two windows, server restarted, both pages reloaded):
+
+1. Kill the other player from the front, from behind, from a side, crouched, running and
+   in the air. Watch both windows: same fall, same place.
+2. While dead, move the mouse: the body must not move.
+3. After the respawn: standing, rifle in both hands, moving and shooting as before.
+4. Blood on a body hit, more on a kill, none on a miss. Does it ever get in the way of
+   aiming?
+5. Press F3 on your GTX 1650 and watch the frame rate during a fight.
+
 ### Known limitations (Phase 5)
 
-- Hit-volume residuals (A-16): an **unaimed strafe** puts the head ~9 cm off
-  its sphere (the head looks toward the camera while the body turns into the
-  run); **idle turning** up to 6 cm; **landing** from a jump 16–18 cm for
-  about 0.2 s; airborne 4–8 cm.
+Accepted with the phase. Nothing here is fixed.
+
+- **Movement** (*Found, not fixed*, above): a jump beside a wall can stop short, and a run
+  can stop dead for about half a second. Both are to be fixed first in Phase 6. MAP01's
+  deck can only be reached by jumping its railings, and MAP01 stays as it is.
+- **Blood and the tracer's end trail a moving victim**, by 0.1 to 2.7 m at a run,
+  depending on the screen and the latency; more at a sprint (*Why blood trails a moving
+  player*, above).
+- **A dead body lies level**, so on slopes and edges part of it can hang or sink in, and in
+  a gap under about 1.85 m it can reach into a wall.
+- The single-player sandbox shows no blood.
+- A wall nobody could see coming, as in a flick into a pillar, can still cut the camera once.
+- The frame rate on the developer's GTX 1650 has not been measured.
+- Hit-volume residuals (A-16, brought up to date 2026-12-23): at most 6.5 cm in a
+  held stance and 11 cm through a change of pace, a jump or a landing (up to 18 cm
+  for a moment on a page drawing about 10 uneven frames a second). More only
+  while **crouching down or standing up**, for about 0.1 s, and, on the player's own
+  screen only, in an **unaimed strafe** (~9 cm: the head looks toward the camera
+  while the body turns into the run). Those of the camera, the rifle hold and
+  rounds from behind are listed with the playtest, above.
 - A victim can be hit up to 300 ms after reaching cover; past ~150–180 ms
   round trip, a shooter must lead a moving target (`ARCHITECTURE.md` §5.5).
 - A suspended (frozen-tab) player stays targetable (A-9).
@@ -2058,18 +2468,121 @@ GPU at 60 fps would show, not a measurement of it.
 - No automated test runs against a production build; the dev-only gating of
   `__NULLPOINT__`, F3 and Shift+F3 was verified by inspecting the bundle.
 
-**Known, not Phase 5's:** `map01.spec.ts` "the player can cross the map"
-counts frames, not time, and fails on this machine at the Phase 4 commit too
-(3.0–3.9 m travelled against 5 m required, at about 9 fps under SwiftShader;
-3.24 m in the 2026-12-22 full run). It runs a fixed number of frames, and each
-frame advances a capped slice of simulated time, so on a slow renderer the
-player covers less ground. It passed alone in Phase 4's verification. Left
-as it is rather than weakened; rewriting it to wait on time is a test fix for
-the developer to approve.
+**Closure check (2026-12-23),** on the code as committed: typecheck clean, unit 492/492,
+integration 225/225, build passes. The full browser suite's 161 of 162, above, was run on
+this same code. `multiplayer-combat.spec.ts` and `map01.spec.ts` were run again: 23 of 24
+passed. This time "the player can cross the map" passed, and "the east stairs can be
+walked and sprinted up" ran into its 45 s limit. Alone, that test passed 2 of 3 times, and
+3 of 3 with the limit raised for the run only; each run took 45 to 53 s. The player reaches the
+deck; the software renderer is too slow for the limit. Both tests stay as they are, and
+either can fail on this machine.
+
+**Known, not Phase 5's:** `map01.spec.ts` "the player can cross the map" fails
+on this machine at the Phase 4 commit too (3.0–3.9 m travelled against 5 m
+required). *Corrected 2026-12-23:* this section used to blame a test that counts
+frames on a slow renderer. That was never checked, and it is wrong. The jump
+stops short against the 1 m block in its way: the movement defect under *Found,
+not fixed*, above. In a replay of this route, 181 of 300 jumps did, at the
+checkpoint and now alike. Depending on when it looks, the test then finds too low a
+jump or too short a crossing. Whether it does depends on how many ticks came before the jump,
+and so on the frame rate, which is why the test has passed at times. The test is
+right and stays as it is.
 
 ---
 
-## Phase 6 — Match Flow ⛔
+## Phase 6 — World Foundation and Asset Pipeline ⛔ *(plan agreed 2026-12-23; not started)*
+
+Phase 5 is closed. This starts when the developer has reviewed its next steps and says so.
+Nothing in it has been built.
+
+### What there is to build on
+
+| Area | Today | What that means |
+| ---- | ----- | --------------- |
+| Map data | `shared/src/map`: `GameplayMap` holds bounds, spawns and solid `ArenaBox`es. MAP01 has 39 boxes and 4 spawns on 48 × 40 m; TRAINING has 36 boxes. | The server already needs nothing visual. Keep this. |
+| Collision | Server and client build the same Rapier boxes from that one list, and prediction depends on the two being identical. | Collision stays authored boxes in shared code. No mesh colliders. |
+| Drawing | `Arena` draws one mesh per box from the *same* list, in flat colours; `DecorBox` is visual only. | Models need a list of their own. This is the main structural change. |
+| Lighting | One shadowed sun (2048², 52 m across), hemisphere and ambient; no environment map. | Metal looks wrong without an environment map. |
+| Renderer | Draws at up to twice the screen's resolution, with `preserveDrawingBuffer` on for the tests. | Both cost frame time on a laptop. To be measured. |
+| Pipeline | `tools/asset-pipeline` is empty. The character's 12 MB of PNGs ship as they are. | Built from scratch. |
+
+### Decided (developer, 2026-12-23)
+
+1. **This work is Phase 6.** Match Flow comes later, at a time to be decided. No other
+   phase changes its number or scope.
+2. **IRON VEIL is a new map. MAP01 stays unchanged**, for tests and regression.
+3. **The two movement defects are fixed first** (jumps cut short beside cover, runs that
+   stop dead), as one focused movement task and nothing else.
+4. **glTF-Transform is approved**, for development only. **`toktx` is not yet:** first its
+   installation is documented and the texture memory it saves is measured.
+5. **Starting design target:** industrial, about 70 × 55 m, subject to the grey-box
+   playtest and to measured performance.
+
+Phase 5 has since been closed. Nothing here starts before the developer says so.
+
+### Milestones
+
+Each ends with your review, and the next waits for it.
+
+| | Milestone | Depends on | Done when |
+| - | --------- | ---------- | --------- |
+| **M0** | **Baseline.** The two movement fixes, test-first. A repeatable benchmark: fixed camera path, 8 players, frame times and draw calls. | The developer's go-ahead | Both defects have a failing test that now passes, and prediction parity still holds. The benchmark has been run on your GTX 1650, and the budgets below are confirmed or changed by it |
+| **M1** | **World foundation.** Shared data stays as it is; the client gets a list of placed models per map (`MapDressing`), instanced. An F3 collision view. MAP01 and TRAINING look and play as before. | M0 | Every existing test passes unchanged; a test proves that no visual model can create a collider |
+| **M2** | **Asset pipeline.** First the `toktx` report: how it is installed, and measured texture memory with and without it, for the developer to decide. Then source → validate → optimise → GLB/KTX2. Refuses a wrong scale or axis, anything over budget, and anything without a line in `ASSET_CREDITS.md`. | M1 | The same input gives the same output twice; each refusal has a test; the character goes through it and looks the same |
+| **M3** | **IRON VEIL in grey boxes.** Layout, cover, routes, 8 or more spawns. Collision only. | M1 | Two-browser playtest accepted; every spawn is clear; every place meant to be reached is reached by a test walking there; prediction parity holds on it |
+| **M4** | **One finished corner,** about 15 × 15 m, with the modular kit's first pieces, the materials and the lighting. | M2, M3 | You accept the look, and the budgets hold there on your laptop |
+| **M5** | **The kit and the whole map.** | M4 | The checks below, everywhere on the map |
+| **M6** | **Closure.** Full regression, playtest, documents. | M5 | You accept it. Only then is DEADLINE planned, then DUSTFALL, on the same kit rules |
+
+### Acceptance
+
+- Anything that looks like cover stops a round, and nothing invisible does. A
+  test compares each solid-looking model with its boxes, to within 5 cm.
+- The server loads no visual data, and its tick time on IRON VEIL is within 10 %
+  of MAP01's.
+- Players stand out from the background at 40 m, in light and in shade.
+- Every third-party asset is credited before it is committed. CC0 preferred.
+- 60 fps on your GTX 1650 at 1080p, on the benchmark's path with 8 players
+  fighting; no single frame over 33 ms after loading.
+
+### Standards
+
+| | |
+| - | - |
+| Scale | 1 unit = 1 m. Modules on a 2 m grid (1 m for trim), 3 m storeys, pivot at a floor corner |
+| Cover | 1.0 m to crouch behind, 2.0 m to stand behind, 3.2 m full. Steps of 0.2 m, gaps of at least 1.2 m |
+| Materials | Metal/roughness; a shared set of tiling textures and trim sheets; 512 pixels a metre; at most 20 materials a map |
+| Light | One sun with shadows, an environment map, baked shading in the textures; at most 4 small lights without shadows |
+
+### Budgets
+
+Proposals. They are not measurements: this machine draws in software, so only
+your laptop can confirm them, which is what M0 is for.
+
+| Per frame, worst view | Budget |
+| --------------------- | ------ |
+| Frame time | 16.6 ms, of which 12 on the GPU and 6 in script |
+| Draw calls, shadows included | 300: 150 for the world, 100 for shadows, 50 for players and effects |
+| Triangles, shadows included | 900,000: 400,000 for the world, 230,000 for 8 players (14,300 each, drawn twice), the rest shadows |
+| Texture memory | 400 MB: 250 for the map, 150 for characters and weapons |
+| Collision boxes | 250 a map |
+| Download, compressed | 25 MB a map, 40 MB for the first visit |
+
+### Risks
+
+- **Finding the art.** Free industrial kits differ in style and scale. M4 finds
+  that out on one corner, before a whole map depends on it.
+- **Box-only collision.** Pipes and round tanks can only be approximated. Those a
+  player can hide behind have to be boxy enough for the 5 cm rule.
+- **The floor's seams.** Characters can catch where two floor boxes meet, so the
+  floor is laid in as few boxes as possible.
+
+---
+
+## Match Flow ⛔ *(to be scheduled)*
+
+This was Phase 6 until 2026-12-23. Where older text says "Phase 6" about game modes,
+scoring, spawns or respawn rules, it means this section.
 
 **Goal:** A match with a beginning, a score and an end.
 
@@ -2148,6 +2661,54 @@ assert them. Collision stays authored `ArenaBox` proxies in shared code;
 like it**. Later themes, in order: coastal military, modern urban, forest.
 Tooling that would need approval: a KTX2 encoder and a glTF optimiser, as
 development tools only.
+
+**Character replacement: assessment and requirements** (2026-12-23, asked for by
+the developer after the first two-browser playtest; a proposal, *not started*,
+and Q10 still decides the look).
+
+*Can the present skeleton carry proper animation?* Yes. Its 65 joints include
+three spine joints, a neck, shoulder blades, three-joint fingers and toes, with
+Unreal-style names, and its author lists it as compatible with his CC0 animation
+library (not tried here). It is short of three things: forearm twist joints, clips
+of its own, and arm length. Shoulder to wrist is 0.495 m, against about 0.6 m for a
+person of 1.8 m. The bodybuilder look, and everyone looking alike, come from the
+mesh and its single set of textures, not from the skeleton.
+
+*The model:*
+
+| Needs | Why |
+| ----- | --- |
+| A licence that allows use in the game **and** committing the source file; CC0 preferred | `CLAUDE.md` §8, Q19. This repository holds the sources, and some licences allow a built game but not passing on the raw files (Mixamo's, by Adobe's own forum) |
+| GLB, front on +Z, 1.8 m tall, bound in a T- or A-pose | Loads without special cases |
+| Pelvis, three spine joints, neck, head, shoulder blades, arms, three-joint fingers, legs, feet, toes | What the pose code and the clips drive |
+| Forearm twist joints, and about 0.6 m from shoulder to wrist | What the present skeleton is short of |
+| Head and trunk that fit the hit volumes: head 0.13 m in radius with its centre 1.64 m up, body 0.28 m in radius up to 1.58 m, standing | The volumes are gameplay (A-16). A helmet or backpack that sticks out of them can be seen but not hit. `hitbox.spec.ts` measures it; the posture is then fitted to the volumes |
+| Opaque or alpha-tested materials | The character fades beside walls by dithering, which skips blended ones |
+| A way to tell players apart: several outfits, or a tint mask | Everyone looks the same today. Team colours wait for Q2 |
+| Triangles and textures within a budget to be set with Q21 | Today: 14,300 triangles, and 12 MB of PNG textures, ten times the script's download |
+
+*The animation set*, all in place, since the simulation moves the player:
+
+| Group | Clips |
+| ----- | ----- |
+| Moving without aiming (the body turns into the run) | idle; walk 2.0 m/s, run 5.2 m/s, sprint 8.0 m/s with start and stop; crouched idle and walk 1.7 m/s, enter and exit |
+| Moving while aiming (the player strafes) | 8 directions, standing up to 2.9 m/s and crouched up to 0.9 m/s |
+| In the air, on the spot | jump start, loop and land; 90° turns left and right |
+| Rifle, upper body only | carry, aim up, level and down, sprint carry, fire, a 2.1 s reload |
+| Reactions | hits from each side, laid over the rest; death by a body shot and by a headshot |
+
+*Where it could come from* (looked up 2026-12-23):
+
+- Quaternius's [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html)
+  is CC0, with a free part and all 120+ clips from $9.99, and has an export
+  without root motion. Its viewer lists 8-way walks, jogs and crouches, sprint and
+  crouch transitions, jumps, 90° turns, hit reactions and two deaths. **Its gun
+  clips are for a pistol only.** The rifle hold therefore stays procedural, as it is
+  now, or is authored.
+- These clips could be tried on the *present* character before any model is
+  chosen.
+- No CC0, rigged, tactical soldier turned up in a first search. The rigged ones
+  found are paid, under licences that need reading one by one.
 
 **Exit criteria**
 
@@ -2228,8 +2789,9 @@ Questions are defined in `PROJECT.md` §6. Nothing below may be assumed.
 | 2 | ✅ complete |
 | 3 | ✅ complete — Q13 answered (local only) on 2026-12-19 |
 | 4 | ✅ complete — Q1 answered (8 players) on 2026-12-19; accepted 2026-12-21. Q24 (should players block each other?) raised, blocks nothing |
-| 5 | Q4, Q5, Q6, Q7 |
-| 6 | Q2, Q3, Q8, Q14 |
+| 5 | ✅ complete — Q4–Q7 answered 2026-12-21; accepted 2026-12-23 |
+| 6 | The developer's word to start |
+| Match Flow | Q2, Q3, Q8, Q14 |
 | 7 | Q15, Q16, Q17 |
 | 8 | Q10, Q11, Q19 |
 | 9 | Q18, Q21 |

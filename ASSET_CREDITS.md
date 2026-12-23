@@ -203,9 +203,14 @@ visible nose wedge so facing is readable, driven by hand-authored
    `packages/client/public/models/`.
 2. Set `VITE_CHARACTER_GLB=/models/<file>.glb`, which overrides the bundled
    asset.
-3. Add a bone map for its skeleton in
-   `packages/client/src/character/humanoidRig.ts` if its naming differs.
+3. Describe its skeleton in a file like
+   `packages/client/src/character/quaterniusSkeleton.ts` (bone names, palms,
+   finger joints and posture) and pass that to `buildHumanoidRig` in
+   `CharacterAsset.ts`. A different skeleton needs this even if its bone names
+   match: the posture is fitted to the hit volumes (`PROJECT.md` A-16).
 4. Add the asset to §4.1 above **before** committing it.
+
+What a replacement has to provide is listed in `PROJECT_STATUS.md`, Phase 8.
 
 `loadCharacterAsset()` normalises any rig to `PLAYER_CONFIG.standHeight`, matches
 clip names case-insensitively against the usual Mixamo/Quaternius spellings, and
@@ -222,9 +227,10 @@ barrel tip. The amber magazine matches the character's placeholder accents, so
 it reads as temporary at a glance.
 
 **To replace it with a real asset**, only `RifleModel.ts` changes: load the GLB,
-return its root and an object positioned at the muzzle. Nothing else in the
-combat system refers to the weapon's geometry — `WeaponSystem` only ever touches
-`root` and `muzzle`. Record the asset in §4.1 **before** committing it.
+return its root, an object positioned at the muzzle, and the two grips: where the
+middle of each palm rests, and which way its fingers and thumb point. Nothing
+else in the combat system refers to the weapon's geometry — `WeaponSystem` only
+ever touches `root` and `muzzle`. Record the asset in §4.1 **before** committing it.
 
 ### 6.3 Why the weapon audio is synthesised
 

@@ -321,7 +321,14 @@ export class CombatSystem {
       const zone = result.zone === HitZone.Head ? HitZone.Head : HitZone.Body;
       this.outbox.push({
         to: { kind: "only", playerId: shot.shooterId },
-        event: { kind: CombatEventKind.Hit, victimId: victim.playerId, damage: outcome.applied, zone, killed: outcome.killed },
+        event: {
+          kind: CombatEventKind.Hit,
+          victimId: victim.playerId,
+          damage: outcome.applied,
+          zone,
+          killed: outcome.killed,
+          point: { ...result.end },
+        },
       });
       this.outbox.push({
         to: { kind: "only", playerId: victim.playerId },
@@ -334,7 +341,7 @@ export class CombatSystem {
           attackerPosition: { ...shot.feet },
         },
       });
-      if (outcome.killed) this.kill(victim, shot.shooterId, zone === HitZone.Head);
+      if (outcome.killed) this.kill(victim, shot, zone === HitZone.Head);
     }
   }
 
@@ -351,7 +358,7 @@ export class CombatSystem {
     return selfWeaponOf(combatant.weapon, respawnMs);
   }
 
-  private kill(victim: Combatant, killerId: number, headshot: boolean): void {
+  private kill(victim: Combatant, shot: { readonly shooterId: number; readonly yaw: number }, headshot: boolean): void {
     victim.respawnTicks = RESPAWN_DELAY_TICKS;
     victim.aiming = false;
     this.kills += 1;
@@ -360,9 +367,10 @@ export class CombatSystem {
       event: {
         kind: CombatEventKind.Death,
         victimId: victim.playerId,
-        killerId,
+        killerId: shot.shooterId,
         headshot,
         respawnMs: RESPAWN_DELAY_MS,
+        shotYaw: shot.yaw,
       },
     });
   }

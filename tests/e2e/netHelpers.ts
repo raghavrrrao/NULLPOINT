@@ -59,6 +59,8 @@ export interface NetInspect {
     arms: { left: number; right: number } | null;
     health: number;
     dead: boolean;
+    /** 0 standing to 1 lying, as drawn. */
+    fall: number;
     aiming: boolean;
     reloading: boolean;
     hasRifle: boolean;
@@ -92,6 +94,9 @@ export interface CombatInspect {
   damageAngle: number;
   deathVisible: boolean;
   deathText: string;
+  /** Splashes drawn so far, by what they were for. */
+  blood: { hits: number; kills: number };
+  bloodInAir: number;
   pendingRemoteShots: number;
   lastHit: { victimId: number; damage: number; zone: number; killed: boolean } | null;
   lastDamaged: { attackerId: number; damage: number; health: number } | null;

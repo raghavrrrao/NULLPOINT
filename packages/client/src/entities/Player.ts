@@ -6,10 +6,11 @@ import {
   CORRECTION_SNAP_DISTANCE,
   MovementState,
   PLAYER_CONFIG,
+  STRIDE_SMOOTHING_SECONDS,
   StateFlag,
   angleDelta,
   damp,
-  hitboxGait,
+  strideGait,
   type HitboxPose,
   vec3,
   wrapAngle,
@@ -22,10 +23,11 @@ import { AnimationController } from "../character/AnimationController.ts";
 import type { CharacterAsset } from "../character/CharacterAsset.ts";
 import { FootGrounding } from "../character/footGrounding.ts";
 import { armAnglesFromDown, measureBodyLandmarks, type BodyLandmarks } from "../character/bodyLandmarks.ts";
-import { nextFall, toppleAngle } from "../character/deathPose.ts";
-import { WeaponPose, type PoseInput, type WeaponGrips } from "../character/weaponPose.ts";
+import { DeathPose, fallAfter } from "../character/deathPose.ts";
+import type { WeaponGrips } from "../character/weaponHold.ts";
+import { WeaponPose, type PoseInput } from "../character/weaponPose.ts";
 import { CharacterMotor } from "../physics/CharacterMotor.ts";
-import type { PhysicsWorld } from "../physics/PhysicsWorld.ts";
+import { PhysicsWorld } from "../physics/PhysicsWorld.ts";
 
 const config = PLAYER_CONFIG;
 
@@ -61,8 +63,14 @@ export class Player {
 
   /** Smoothed capsule height, used only to drive the camera pivot. */
   private visualCrouchBlend = 0;
-  /** The death topple, 0 standing to 1 on its back (`deathPose.ts`). */
-  private fall = 0;
+  /** How fast the character is seen striding, eased as `strideSpeed` eases it for everyone else. */
+  private stride = 0;
+  /** The model within {@link object}: what a death throws down. */
+  private readonly body = new THREE.Object3D();
+  private readonly death: DeathPose | null;
+  /** Since the death being drawn, s; `null` alive. */
+  private deadFor: number | null = null;
+  private deathYaw: number | null = null;
 
   constructor(physics: PhysicsWorld, asset: CharacterAsset, spawn: Vec3) {
     this.asset = asset;
@@ -73,10 +81,9 @@ export class Player {
 
     this.object = new THREE.Object3D();
     this.object.name = "player";
-    this.object.add(asset.root);
+    this.body.add(asset.root);
+    this.object.add(this.body);
     this.object.position.set(spawn.x, spawn.y, spawn.z);
-    // Facing first, then a death topple about the character's own right axis.
-    this.object.rotation.order = "YXZ";
 
     this.animation = new AnimationController(asset);
 
@@ -86,6 +93,17 @@ export class Player {
     this.weaponJoint = asset.rig?.weaponSocket ?? asset.root;
     this.pose = asset.rig !== null ? new WeaponPose(asset.rig) : null;
     this.grounding = asset.rig !== null ? new FootGrounding(asset.rig) : null;
+    const rayHit = PhysicsWorld.createRayHit();
+    this.death =
+      asset.rig !== null && this.pose !== null
+        ? new DeathPose(
+            this.body,
+            asset.rig,
+            this.pose,
+            (from, direction, distance) =>
+              physics.castRay(from, direction, distance, rayHit, this.characterCollider)?.distance ?? distance,
+          )
+        : null;
   }
 
   /** Joint a weapon should be parented to. */
@@ -99,7 +117,7 @@ export class Player {
   }
 
   /**
-   * Distance from each hand to its grip on the weapon, metres.
+   * Distance from the middle of each palm to its grip on the weapon, metres.
    *
    * The objective measure of "the rifle is actually held": if the IK is solving,
    * both are essentially zero. Development hook.
@@ -134,7 +152,7 @@ export class Player {
 
   /**
    * The hit volumes' pose: where the character is drawn and which way it
-   * faces, in the gait its animation is chosen by: the speed actually achieved.
+   * faces, in the gait the server gives it: that of its eased stride.
    */
   hitboxPose(): HitboxPose {
     const flags = (this.grounded ? StateFlag.Grounded : 0) | (this.isCrouching ? StateFlag.Crouched : 0);
@@ -142,7 +160,7 @@ export class Player {
       feet: this.object.position,
       crouched: this.isCrouching,
       yaw: this.object.rotation.y,
-      gait: hitboxGait(this.state.measuredSpeed, flags),
+      gait: strideGait(this.stride, flags),
     };
   }
 
@@ -161,7 +179,11 @@ export class Player {
     return this.grounding?.offset ?? 0;
   }
 
-  /** Torso, head and spine X rotations, radians. Development hook. */
+  /**
+   * How far the aim tips the torso back, how far above the horizon the face
+   * points, and the lean of the lower spine, radians, all in character space and
+   * negative forward or down. Development hook.
+   */
   poseAngles(): { torso: number; head: number; spine: number } {
     return {
       torso: this.pose?.torsoPitch ?? 0,
@@ -187,7 +209,8 @@ export class Player {
    * has just written, leaving the legs to the locomotion clips.
    */
   applyWeaponPose(input: PoseInput, dt: number): void {
-    this.pose?.apply(input, dt);
+    // Dead, the whole body is the fall's (`deathPose.ts`).
+    if (this.deadFor === null || this.death === null) this.pose?.apply(input, dt);
   }
 
   /**
@@ -286,9 +309,14 @@ export class Player {
     return Math.hypot(this.correctionOffset.x, this.correctionOffset.y, this.correctionOffset.z);
   }
 
-  /** The death topple drawn, 0 standing to 1 on its back. Development hook. */
+  /** How far the drawn character has fallen dead, 0 standing to 1 lying. Development hook. */
   get deathFall(): number {
-    return this.fall;
+    return this.deadFor === null ? 0 : fallAfter(this.deadFor);
+  }
+
+  /** Tells the character which way the round that killed it was going, before its death is drawn. */
+  showDeath(shotYaw: number): void {
+    this.deathYaw = shotYaw;
   }
 
   /**
@@ -296,7 +324,7 @@ export class Player {
    *
    * @param alpha Fraction through the current tick, 0..1.
    * @param dt    Real frame delta, seconds.
-   * @param dead  Drawn toppled, as every other client draws this player.
+   * @param dead  Drawn fallen, as every other client draws this player.
    */
   render(alpha: number, dt: number, dead = false): void {
     const decay = Math.exp(-CORRECTION_SMOOTHING_RATE * dt);
@@ -314,16 +342,33 @@ export class Player {
     const delta = wrapAngle(this.state.yaw - this.previousYaw);
     this.renderYaw = wrapAngle(this.previousYaw + delta * alpha);
     this.object.rotation.y = this.renderYaw;
-    this.fall = nextFall(this.fall, dead, dt);
-    this.object.rotation.x = toppleAngle(this.fall);
+    if (dead) {
+      this.deadFor = this.deadFor === null ? 0 : this.deadFor + dt;
+      this.death?.update(this.deadFor, this.deathYaw);
+      return;
+    }
+    if (this.deadFor !== null) this.standUp();
 
     this.visualCrouchBlend = damp(this.visualCrouchBlend, this.state.crouching ? 1 : 0, config.crouchDamp, dt);
+    this.stride = damp(this.stride, this.state.grounded ? this.horizontalSpeed : 0, 1 / STRIDE_SMOOTHING_SECONDS, dt);
 
-    this.animation.update(this.state.movementState, this.horizontalSpeed, dt);
+    this.animation.update(this.state.movementState, this.state.crouching, this.horizontalSpeed, dt);
     // After the mixer, before the weapon pose: the arms are then solved against
-    // the body height the character actually ends up at. A toppling body has
-    // no feet on the floor to plant.
-    this.grounding?.update(this.state.grounded && this.fall === 0, dt);
+    // the body height the character actually ends up at. In the air the feet hang free, unless drawn
+    // up in a crouch: they are then at the foot of the capsule, as on the floor.
+    this.grounding?.update(this.state.grounded || this.state.crouching, dt);
+  }
+
+  /** A respawn is a new life at a spawn: standing at once, not getting up, and nothing left of the last one. */
+  private standUp(): void {
+    this.deadFor = null;
+    this.deathYaw = null;
+    this.visualCrouchBlend = 0;
+    this.stride = 0;
+    this.death?.end();
+    this.animation.reset();
+    this.grounding?.reset();
+    this.pose?.reset();
   }
 
   dispose(): void {

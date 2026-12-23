@@ -14,6 +14,7 @@ import {
   snapshot,
   startGame,
   teleport,
+  type GameSnapshot,
 } from "./helpers.ts";
 
 /** Firing line for the training range, and the plate centres of each target. */
@@ -452,6 +453,28 @@ test.describe("aim orientation", () => {
     }
 
     await page.mouse.up({ button: "right" });
+  });
+
+  /** Carried at a sprint, the rifle points across the body: rounds left a barrel 40° off the way they went. */
+  test("brings the rifle up to fire from a sprint, and back down after it", async ({ page }) => {
+    await readyAtRange(page);
+    const off = (s: GameSnapshot): number => {
+      const level = Math.cos(s.cameraPitch);
+      const along =
+        s.weaponForward[0] * -Math.sin(s.cameraYaw) * level +
+        s.weaponForward[1] * -Math.sin(s.cameraPitch) +
+        s.weaponForward[2] * -Math.cos(s.cameraYaw) * level;
+      return Math.acos(Math.min(1, Math.max(-1, along)));
+    };
+    await page.keyboard.down("Shift");
+    await page.keyboard.down("w");
+    await expectEventually(page, "the rifle carried across the body", (s) => off(s) > 0.5);
+    await page.mouse.down({ button: "left" });
+    await expectEventually(page, "the rifle brought up to fire", (s) => s.shotsFired > 2 && off(s) < 0.35);
+    await page.mouse.up({ button: "left" });
+    await expectEventually(page, "the rifle carried again", (s) => off(s) > 0.5);
+    await page.keyboard.up("w");
+    await page.keyboard.up("Shift");
   });
 
   test("crouching folds the torso forward, not backward", async ({ page }) => {

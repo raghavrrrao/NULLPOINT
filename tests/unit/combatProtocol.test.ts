@@ -72,7 +72,7 @@ function longer(bytes: Uint8Array): Uint8Array {
   return copy;
 }
 
-describe("v4 constants", () => {
+describe("combat constants", () => {
   it("agrees with the gameplay constants it encodes", () => {
     assert.equal(LIMITS.healthMax, MAX_HEALTH);
     assert.equal(LIMITS.cameraOffsetMaxMm, CAMERA_REPORT_MAX_REACH * 1000);
@@ -84,7 +84,7 @@ describe("v4 constants", () => {
     assert.equal(FULL_ENTITY_BYTES, 35);
     assert.equal(MAX_FULL_SNAPSHOT_ENTITIES, 233);
     assert.equal(FIXED_SIZES.shot, 16);
-    assert.deepEqual(COMBAT_MESSAGE_BYTES, { 1: 21, 2: 8, 3: 21, 4: 9, 5: 18 });
+    assert.deepEqual(COMBAT_MESSAGE_BYTES, { 1: 21, 2: 20, 3: 21, 4: 11, 5: 18 });
   });
 
   it("sets health in a FULL snapshot", () => {
@@ -290,7 +290,7 @@ describe("S_SNAPSHOT v4", () => {
 
 const EVENTS: readonly CombatEvent[] = [
   { kind: CombatEventKind.Shot, shooterId: 3, serverTimeMs: 61_000, end: { x: 1.5, y: 1.25, z: -40 }, outcome: 2 },
-  { kind: CombatEventKind.Hit, victimId: 7, damage: 50, zone: 2, killed: true },
+  { kind: CombatEventKind.Hit, victimId: 7, damage: 50, zone: 2, killed: true, point: { x: 1.5, y: 1.625, z: -12.25 } },
   {
     kind: CombatEventKind.Damaged,
     attackerId: 3,
@@ -299,7 +299,7 @@ const EVENTS: readonly CombatEvent[] = [
     health: 75,
     attackerPosition: { x: -4, y: 0, z: 12.5 },
   },
-  { kind: CombatEventKind.Death, victimId: 7, killerId: 3, headshot: true, respawnMs: 3000 },
+  { kind: CombatEventKind.Death, victimId: 7, killerId: 3, headshot: true, respawnMs: 3000, shotYaw: Math.PI / 2 },
   { kind: CombatEventKind.Respawn, playerId: 7, position: { x: 10, y: 0, z: -20 }, yaw: 0 },
 ];
 
@@ -325,8 +325,28 @@ describe("S_COMBAT", () => {
   });
 
   it("has the documented HIT layout", () => {
-    const bytes = combat({ kind: CombatEventKind.Hit, victimId: 0x0102, damage: 25, zone: 1, killed: true });
-    assert.deepEqual([...bytes], [0x87, 0x02, 0x02, 0x01, 25, 0x00, 0x01, 0x01]);
+    const bytes = combat({ kind: CombatEventKind.Hit, victimId: 0x0102, damage: 25, zone: 1, killed: true, point: { x: 1, y: 2, z: -4 } });
+    assert.deepEqual([...bytes.subarray(0, 8)], [0x87, 0x02, 0x02, 0x01, 25, 0x00, 0x01, 0x01]);
+    // 1, 2 and −4 as little-endian f32.
+    assert.deepEqual([...bytes.subarray(8)], [0, 0, 0x80, 0x3f, 0, 0, 0, 0x40, 0, 0, 0x80, 0xc0]);
+  });
+
+  it("has the documented DEATH layout", () => {
+    const bytes = combat({ kind: CombatEventKind.Death, victimId: 0x0102, killerId: 0x0304, headshot: true, respawnMs: 3000, shotYaw: Math.PI / 2 });
+    // A quarter turn is 0x4000 (§1.2).
+    assert.deepEqual([...bytes], [0x87, 0x04, 0x02, 0x01, 0x04, 0x03, 0x01, 0xb8, 0x0b, 0x00, 0x40]);
+  });
+
+  it("refuses to send, or to accept, a hit point or a shot direction that is not a number", () => {
+    const hit = { kind: CombatEventKind.Hit, victimId: 7, damage: 25, zone: 1, killed: false } as const;
+    const death = { kind: CombatEventKind.Death, victimId: 7, killerId: 3, headshot: false, respawnMs: 3000 } as const;
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(() => combat({ ...hit, point: { x: bad, y: 0, z: 0 } }), RangeError);
+      assert.throws(() => combat({ ...death, shotYaw: bad }), RangeError);
+    }
+    const bytes = combat({ ...hit, point: { x: 0, y: 0, z: 0 } });
+    // A quiet NaN in `point.y`.
+    rejectsServer(patched(bytes, 12, 0, 0, 0xc0, 0x7f), ReasonCode.InvalidField, "NaN hit point");
   });
 
   it("refuses an unknown kind", () => {

@@ -2,8 +2,9 @@ import * as THREE from "three";
 
 import { clamp, damp, wrapAngle } from "@nullpoint/shared";
 
-import { solveArmIK, type ArmChain } from "./armIK.ts";
 import { BoneName, type HumanoidRig } from "./rig.ts";
+import { TorsoPose } from "./torsoPose.ts";
+import { WeaponHold, type WeaponGrips } from "./weaponHold.ts";
 
 /**
  * Upper-body combat pose: torso aim, weapon placement, two-handed grip.
@@ -24,17 +25,10 @@ import { BoneName, type HumanoidRig } from "./rig.ts";
  * between them is what produced a rifle lying diagonally across the chest.
  */
 
-export interface WeaponGrips {
-  /** Trigger-hand target on the weapon. */
-  readonly right: THREE.Object3D;
-  /** Support-hand target on the weapon. */
-  readonly left: THREE.Object3D;
-}
-
 /** Everything the pose needs to know about the player this frame. */
 export interface PoseInput {
   readonly aiming: boolean;
-  /** True while sprinting — the weapon drops out of the ready position. */
+  /** True while sprinting without firing — the weapon drops out of the ready position. */
   readonly sprinting: boolean;
   /** World-space aim yaw, radians. */
   readonly aimYaw: number;
@@ -63,13 +57,14 @@ interface Stance {
 }
 
 /**
- * Hip fire: weapon at the ready but below the sight line, angled slightly
- * outboard so it never covers the centre of the screen.
+ * Hip fire: weapon at the ready but below the sight line, muzzle low so it never
+ * covers the centre of the screen. In line with the body rather than angled
+ * outboard, which the support hand cannot follow.
  */
 const HIP: Stance = {
-  offset: [0.08, 0.03, -0.17],
+  offset: [0.12, 0.02, -0.21],
   pitchBias: 0.2,
-  yawBias: -0.09,
+  yawBias: 0,
   pitchFollow: 0.55,
   torsoFollow: 0.55,
 };
@@ -78,18 +73,18 @@ const HIP: Stance = {
 const AIM: Stance = {
   // Close to the centreline on purpose: held out on the right shoulder the
   // support grip drifts beyond the left arm's reach and the hand comes off it.
-  offset: [0.04, 0.12, -0.20],
+  offset: [0.11, 0.13, -0.24],
   pitchBias: 0,
   yawBias: 0,
   pitchFollow: 1,
   torsoFollow: 0.9,
 };
 
-/** Sprinting: weapon dropped across the body, out of the way. */
+/** Sprinting: weapon dropped across the body, muzzle toward the support side as a slung carry is. */
 const SPRINT: Stance = {
-  offset: [0.05, -0.05, -0.15],
-  pitchBias: 0.45,
-  yawBias: -0.3,
+  offset: [0.13, -0.04, -0.21],
+  pitchBias: 0.4,
+  yawBias: 0.6,
   pitchFollow: 0.15,
   torsoFollow: 0.25,
 };
@@ -98,36 +93,19 @@ const SPRINT: Stance = {
 const MAX_TORSO_TWIST = (55 * Math.PI) / 180;
 
 /**
- * Torso pitch limits, radians.
- *
- * Sign convention, and the source of an inverted-aim bug worth spelling out:
- * the spine, chest and head extend along **+Y** from their joints, so a
- * positive X rotation tips them **backward**. Limbs hang along −Y, where the
- * same positive rotation swings them *forward*. The two are opposite, and using
- * the limb convention on the torso makes the character lean back when it should
- * look down.
+ * How long a round keeps the rifle up at a sprint, seconds. The sprint carry
+ * points it across the body, so a round fired from there would be seen leaving
+ * a barrel that points somewhere else.
  */
-const MAX_TORSO_LEAN_BACK = (35 * Math.PI) / 180;
-const MAX_TORSO_LEAN_FORWARD = (45 * Math.PI) / 180;
+export const FIRING_READY_SECONDS = 0.5;
 
 const AIM_BLEND_RATE = 12;
 const SPRINT_BLEND_RATE = 9;
 
-/**
- * Where each elbow is pulled, as an offset from its own shoulder in **character
- * space** (+X right, +Y up, −Z forward): down, outboard and slightly behind, so
- * the elbows tuck rather than splay.
- *
- * Character space rather than a bone's local space on purpose — a bone's axes
- * depend on how the asset was authored, so a pole written in chest space lands
- * on the wrong side the moment a model with a different forward axis is loaded.
- */
-const RIGHT_ELBOW_POLE = new THREE.Vector3(0.5, -0.8, 0.3);
-const LEFT_ELBOW_POLE = new THREE.Vector3(-0.5, -0.8, 0.3);
-
 export class WeaponPose {
   private readonly rig: HumanoidRig;
-  private grips: WeaponGrips | null = null;
+  private readonly torso: TorsoPose;
+  private readonly hold: WeaponHold;
 
   private aimBlendValue = 0;
   private sprintBlend = 0;
@@ -142,40 +120,17 @@ export class WeaponPose {
   private readonly weaponEuler = new THREE.Euler(0, 0, 0, "YXZ");
   private readonly weaponWorldQuaternion = new THREE.Quaternion();
   private readonly parentWorldQuaternion = new THREE.Quaternion();
-  private readonly gripWorld = new THREE.Vector3();
-  private readonly poleWorld = new THREE.Vector3();
-  private readonly handQuaternion = new THREE.Quaternion();
-  private readonly rootQuaternion = new THREE.Quaternion();
   private readonly scratchVector = new THREE.Vector3();
-
-  private readonly rightArm: ArmChain;
-  private readonly leftArm: ArmChain;
-
 
   constructor(rig: HumanoidRig) {
     this.rig = rig;
-    this.rightArm = {
-      upper: rig.bones[BoneName.ArmR],
-      lower: rig.bones[BoneName.ForearmR],
-      hand: rig.bones[BoneName.HandR],
-      upperLength: rig.armMetrics.upperLength,
-      lowerLength: rig.armMetrics.lowerLength,
-      restDirection: rig.restDirection,
-    };
-    this.leftArm = {
-      upper: rig.bones[BoneName.ArmL],
-      lower: rig.bones[BoneName.ForearmL],
-      hand: rig.bones[BoneName.HandL],
-      upperLength: rig.armMetrics.upperLength,
-      lowerLength: rig.armMetrics.lowerLength,
-      restDirection: rig.restDirection,
-    };
-
+    this.torso = new TorsoPose(rig.torso);
+    this.hold = new WeaponHold(rig);
   }
 
   /** Supplies the weapon's grip anchors. Called when a weapon is equipped. */
   setGrips(grips: WeaponGrips | null): void {
-    this.grips = grips;
+    this.hold.setGrips(grips);
   }
 
   /** 0 = hip, 1 = fully aimed. */
@@ -211,13 +166,14 @@ export class WeaponPose {
     return { right, left: [this.scratchVector.x, this.scratchVector.y, this.scratchVector.z] };
   }
 
-  /** Chest and head X rotations, radians. Development hook. */
+  /** How far the aim tips the chest back from a level one, radians, in character space. Development hook. */
   get torsoPitch(): number {
-    return this.rig.bones[BoneName.Chest].rotation.x;
+    return this.torso.aimLean(this.rig.root);
   }
 
+  /** How far above the horizon the face points, radians, in character space. Development hook. */
   get headPitch(): number {
-    return this.rig.bones[BoneName.Head].rotation.x;
+    return this.torso.gaze(this.rig.root);
   }
 
   /**
@@ -242,26 +198,9 @@ export class WeaponPose {
     return Math.atan2(this.scratchVector.z - spineZ, this.scratchVector.y - spineY);
   }
 
-  /**
-   * How far each hand ended up from its grip, metres.
-   *
-   * Non-zero means the IK could not reach — the arm is too short for where the
-   * weapon was placed, which is a stance-tuning problem, not a solver bug.
-   */
+  /** How far the middle of each palm is from its grip on the weapon, metres. Development hook. */
   gripError(): { right: number; left: number } {
-    const grips = this.grips;
-    if (grips === null) return { right: -1, left: -1 };
-
-    this.rig.root.updateWorldMatrix(true, true);
-    grips.right.getWorldPosition(this.gripWorld);
-    this.rig.bones[BoneName.HandR].getWorldPosition(this.poleWorld);
-    const right = this.gripWorld.distanceTo(this.poleWorld);
-
-    grips.left.getWorldPosition(this.gripWorld);
-    this.rig.bones[BoneName.HandL].getWorldPosition(this.poleWorld);
-    const left = this.gripWorld.distanceTo(this.poleWorld);
-
-    return { right, left };
+    return this.hold.error();
   }
 
   /** @param dt Real frame delta, seconds. */
@@ -279,7 +218,18 @@ export class WeaponPose {
     // and keeps whatever pitch the torso added since.
     this.poseTorso(input);
     this.placeWeapon(input);
-    this.solveArms();
+    this.hold.solve();
+  }
+
+  /** After the weapon has been placed for a dead player: their right hand goes with it (`deathPose.ts`). */
+  trail(dropped: number): void {
+    this.hold.trail(dropped);
+  }
+
+  /** Back to the hip, at once: a respawned player starts as a new one does. */
+  reset(): void {
+    this.aimBlendValue = 0;
+    this.sprintBlend = 0;
   }
 
   /** HIP → AIM by the aim blend, then → SPRINT by the sprint blend. */
@@ -332,7 +282,7 @@ export class WeaponPose {
   }
 
   /**
-   * Twists and pitches the torso toward the aim.
+   * Twists and leans the torso toward the aim.
    *
    * The legs hold their own facing — `resolveFacing` in the shared simulation
    * only turns them once the aim leaves a deadzone — so this is what actually
@@ -341,52 +291,13 @@ export class WeaponPose {
   private poseTorso(input: PoseInput): void {
     const yawOffset = wrapAngle(input.aimYaw - input.bodyYaw);
     const twist = clamp(yawOffset * this.torsoFollow, -MAX_TORSO_TWIST, MAX_TORSO_TWIST);
-    // `aimPitch` is positive looking down, and a positive X rotation leans the
-    // torso back, so the aim contribution is negated: looking down folds the
-    // character forward. Recoil throws the shoulders back, so it adds.
-    const pitch = clamp(
-      -input.aimPitch * this.torsoFollow * 0.5 + input.recoilPitch * 0.6,
-      -MAX_TORSO_LEAN_FORWARD,
-      MAX_TORSO_LEAN_BACK,
-    );
-
-    this.rig.bones[BoneName.Chest].rotation.set(pitch, twist, 0);
-    // The head keeps looking along the aim even when the torso has run out of
-    // twist, which is what sells "the character is watching that".
-    this.rig.bones[BoneName.Head].rotation.set(
-      clamp(-input.aimPitch * 0.35, -0.5, 0.5),
-      clamp(yawOffset - twist, -0.7, 0.7),
-      0,
-    );
-  }
-
-  /** Solves both arms onto the weapon's grips. */
-  private solveArms(): void {
-    const grips = this.grips;
-    if (grips === null) return;
-
-    // The weapon's world transform is only up to date after the chest has been
-    // rotated, so this must run last.
-    this.rig.weaponSocket.updateWorldMatrix(true, true);
-    grips.right.getWorldQuaternion(this.handQuaternion);
-
-    // Poles are built from the character root's orientation, so they land on the
-    // correct side for any rig regardless of the asset's authored axes.
-    this.rig.root.getWorldQuaternion(this.rootQuaternion);
-
-    grips.right.getWorldPosition(this.gripWorld);
-    this.placePole(this.rightArm.upper, RIGHT_ELBOW_POLE);
-    solveArmIK(this.rightArm, this.gripWorld, this.poleWorld, this.handQuaternion);
-
-    grips.left.getWorldPosition(this.gripWorld);
-    this.placePole(this.leftArm.upper, LEFT_ELBOW_POLE);
-    solveArmIK(this.leftArm, this.gripWorld, this.poleWorld, this.handQuaternion);
-  }
-
-  /** Writes `poleWorld` as a character-space offset from a shoulder. */
-  private placePole(shoulder: THREE.Object3D, offset: THREE.Vector3): void {
-    shoulder.getWorldPosition(this.poleWorld);
-    this.scratchVector.copy(offset).applyQuaternion(this.rootQuaternion);
-    this.poleWorld.add(this.scratchVector);
+    this.torso.apply({
+      aimPitch: input.aimPitch,
+      twist,
+      headTurn: yawOffset - twist,
+      follow: this.torsoFollow,
+      recoilPitch: input.recoilPitch,
+      crouchBlend: input.crouchBlend,
+    });
   }
 }

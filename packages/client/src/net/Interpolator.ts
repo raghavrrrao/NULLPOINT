@@ -4,7 +4,7 @@ import {
   MAX_HEALTH,
   StateFlag,
   angleDelta,
-  travelSpeed,
+  strideSpeed,
   wrapAngle,
   type PlayerSnapshotState,
   type Vec3,
@@ -36,12 +36,8 @@ export interface RemotePose {
   stateFlags: number;
   /** Discrete, like the flags: never blended. */
   health: number;
-  /**
-   * Horizontal speed actually travelled over the pair of states drawn between,
-   * or the pair at the end held at, m/s (`travelSpeed`) — what the server's
-   * rewind takes the hit volumes' gait from.
-   */
-  travelSpeed: number;
+  /** How fast they are seen striding, m/s (`strideSpeed`) — what the server's rewind takes the hit volumes' gait from. */
+  strideSpeed: number;
   mode: PlaybackMode;
 }
 
@@ -53,7 +49,7 @@ export function createRemotePose(): RemotePose {
     pitch: 0,
     stateFlags: 0,
     health: MAX_HEALTH,
-    travelSpeed: 0,
+    strideSpeed: 0,
     mode: PlaybackMode.Hold,
   };
 }
@@ -95,17 +91,16 @@ export class EntityInterpolator {
     const first = this.samples[0];
     const last = this.samples[count - 1];
     if (first === undefined || last === undefined) return false;
+    out.strideSpeed = strideSpeed(this.samples, stateOf, timeMs);
 
     if (timeMs <= first.timeMs) {
       write(out, first.state, PlaybackMode.Hold);
-      out.travelSpeed = pairSpeed(first, this.samples[1]);
       return true;
     }
 
     if (timeMs >= last.timeMs) {
       const ahead = Math.min(timeMs - last.timeMs, MAX_EXTRAPOLATION_MS);
       write(out, last.state, timeMs - last.timeMs <= MAX_EXTRAPOLATION_MS ? PlaybackMode.Extrapolate : PlaybackMode.Hold);
-      out.travelSpeed = pairSpeed(this.samples[count - 2], last);
       const seconds = ahead / 1000;
       out.position.x += last.state.velocity.x * seconds;
       out.position.z += last.state.velocity.z * seconds;
@@ -154,7 +149,6 @@ export class EntityInterpolator {
     // Flags are discrete: take whichever state is nearer in time.
     out.stateFlags = t < 0.5 ? from.stateFlags : to.stateFlags;
     out.health = (t < 0.5 ? from.health : to.health) ?? MAX_HEALTH;
-    out.travelSpeed = pairSpeed(a, b);
     out.mode = PlaybackMode.Interpolate;
     return true;
   }
@@ -171,12 +165,7 @@ function write(out: RemotePose, state: PlayerSnapshotState, mode: PlaybackMode):
   out.pitch = state.pitch;
   out.stateFlags = state.stateFlags;
   out.health = state.health ?? MAX_HEALTH;
-  out.travelSpeed = 0;
   out.mode = mode;
 }
 
-/** Speed travelled from one sample to the next, as the server's rewind measures it; 0 without both. */
-function pairSpeed(from: Sample | undefined, to: Sample | undefined): number {
-  if (from === undefined || to === undefined) return 0;
-  return travelSpeed(from.state.position, to.state.position, to.timeMs - from.timeMs);
-}
+const stateOf = (sample: Sample): PlayerSnapshotState => sample.state;

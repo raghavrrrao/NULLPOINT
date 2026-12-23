@@ -65,6 +65,7 @@ export class CharacterMotor implements CharacterPhysics {
 
   placeCapsule(centre: Readonly<Vec3>): void {
     this.body.setTranslation(centre, true);
+    this.physics.syncColliders();
   }
 
   sweepUpBlocked(origin: Readonly<Vec3>, radius: number, distance: number): boolean {

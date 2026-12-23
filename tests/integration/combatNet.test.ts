@@ -170,7 +170,8 @@ describe("S_COMBAT over a socket", () => {
       await alpha.until(() => alpha.combat().length > 0);
 
       const hit = alpha.combat().find((e) => e.kind === CombatEventKind.Hit);
-      assert.deepEqual(hit, { kind: CombatEventKind.Hit, victimId: bravo.playerId, damage: 25, zone: HitZone.Body, killed: false });
+      assert.ok(hit?.kind === CombatEventKind.Hit);
+      assert.deepEqual(hit, { kind: CombatEventKind.Hit, victimId: bravo.playerId, damage: 25, zone: HitZone.Body, killed: false, point: hit.point });
       const damaged = bravo.combat().find((e) => e.kind === CombatEventKind.Damaged);
       assert.ok(damaged?.kind === CombatEventKind.Damaged);
       assert.equal(damaged.attackerId, alpha.playerId);
@@ -182,6 +183,7 @@ describe("S_COMBAT over a socket", () => {
         assert.ok(shot?.kind === CombatEventKind.Shot, "the shot is drawn for everyone else");
         assert.equal(shot.shooterId, alpha.playerId);
         assert.equal(shot.outcome, ShotOutcome.Player);
+        assert.deepEqual(shot.end, hit.point, "everyone is told the same place");
       }
       assert.deepEqual(
         alpha.combat().map((e) => e.kind),

@@ -11,9 +11,10 @@
  * v3 (Phase 4): session resumption — `C_HELLO.resumeToken`, `S_WELCOME.flags`
  * and `S_WELCOME.resumeToken`.
  * v4 (Phase 5): combat — `Button.Reload`, `C_SHOT`, the snapshot's self block,
- * entity health and the Reloading/Aiming state flags, and `S_COMBAT`. See §10.
+ * entity health and the Reloading/Aiming state flags, and `S_COMBAT`.
+ * v5 (Phase 5): `HIT.point` and `DEATH.shotYaw`, for drawing. See §10.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /**
  * Snapshot broadcast rate, Hz.
@@ -173,9 +174,9 @@ export type CombatEventKind = (typeof CombatEventKind)[keyof typeof CombatEventK
 /** Each `S_COMBAT` kind's exact size, bytes, the type and kind bytes included. */
 export const COMBAT_MESSAGE_BYTES: Readonly<Record<CombatEventKind, number>> = {
   [CombatEventKind.Shot]: 21,
-  [CombatEventKind.Hit]: 8,
+  [CombatEventKind.Hit]: 20,
   [CombatEventKind.Damaged]: 21,
-  [CombatEventKind.Death]: 9,
+  [CombatEventKind.Death]: 11,
   [CombatEventKind.Respawn]: 18,
 };
 

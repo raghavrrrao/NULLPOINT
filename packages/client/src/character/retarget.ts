@@ -193,6 +193,11 @@ function toBoneLocal(frame: BindFrame, key: PoseKey, out: THREE.Quaternion): THR
   return out;
 }
 
+/** Writes the bone's own rotation for an authored one: what a clip's key bakes to. */
+export function poseBone(bind: BindPose, slot: BoneName, key: PoseKey, out: THREE.Quaternion): THREE.Quaternion {
+  return toBoneLocal(bind[slot], key, out);
+}
+
 function rotationTrack(frame: BindFrame, times: readonly number[], keys: readonly PoseKey[]): THREE.QuaternionKeyframeTrack {
   const values = new Float32Array(times.length * 4);
   for (let i = 0; i < times.length; i++) {

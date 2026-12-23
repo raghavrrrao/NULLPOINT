@@ -8,6 +8,8 @@ const log = createLogger("physics");
 export interface CastHit {
   /** Distance travelled before impact, metres. */
   readonly distance: number;
+  /** World-space normal of the surface that was hit, pointing out of it. */
+  readonly normal: Readonly<RAPIER.Vector>;
 }
 
 /** A ray hit, with everything hitscan needs to resolve a shot. */
@@ -36,10 +38,13 @@ export class PhysicsWorld {
   private readonly identityRotation: RAPIER.Rotation = { x: 0, y: 0, z: 0, w: 1 };
   /** Reused across casts so hitscan allocates nothing per shot. */
   private readonly scratchRay: RAPIER.Ray;
+  /** Reused across sweeps: the camera makes dozens a frame. */
+  private readonly scratchBall: RAPIER.Ball;
 
   private constructor() {
     this.world = new RAPIER.World({ x: 0, y: 0, z: 0 });
     this.scratchRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+    this.scratchBall = new RAPIER.Ball(1);
   }
 
   /** Allocates a reusable ray-hit record for a caller to own. */
@@ -161,12 +166,12 @@ export class PhysicsWorld {
     maxDistance: number,
     exclude?: RAPIER.Collider,
   ): CastHit | null {
-    const shape = new RAPIER.Ball(radius);
+    this.scratchBall.radius = radius;
     const hit = this.world.castShape(
       origin,
       this.identityRotation,
       direction,
-      shape,
+      this.scratchBall,
       0, // targetDistance: report contact at zero separation.
       maxDistance,
       true,
@@ -175,7 +180,9 @@ export class PhysicsWorld {
       exclude,
     );
     if (hit === null) return null;
-    return { distance: hit.time_of_impact };
+    // Documented as local to the shape, but a world query reports it turned into
+    // world space (covered in `cameraCollision.test.ts`).
+    return { distance: hit.time_of_impact, normal: hit.normal1 };
   }
 
   /**

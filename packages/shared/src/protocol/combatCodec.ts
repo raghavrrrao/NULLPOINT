@@ -26,7 +26,7 @@ import { decodeYaw } from "./quantise.ts";
 import type { Vec3 } from "../math/index.ts";
 
 /**
- * The v4 combat messages: `C_SHOT` (§4.5) and `S_COMBAT` (§5.7).
+ * The combat messages: `C_SHOT` (§4.5) and `S_COMBAT` (§5.7).
  *
  * Neither carries anything a receiver must take on trust. A shot report is the
  * client's account of its camera, checked and bounded by the server; a combat
@@ -106,6 +106,7 @@ export function writeCombat(writer: ByteWriter, message: CombatMessage): void {
       writer.u16(event.damage);
       writer.u8(event.zone);
       writer.u8(event.killed ? COMBAT_KILLED : 0);
+      writeVec3(writer, event.point);
       return;
     case CombatEventKind.Damaged:
       writer.u16(event.attackerId);
@@ -119,6 +120,7 @@ export function writeCombat(writer: ByteWriter, message: CombatMessage): void {
       writer.u16(event.killerId);
       writer.u8(event.headshot ? COMBAT_HEADSHOT : 0);
       writer.u16(event.respawnMs);
+      writer.u16(quantisedYaw(event.shotYaw));
       return;
     case CombatEventKind.Respawn:
       writer.u16(event.playerId);
@@ -148,6 +150,13 @@ function checkFlags(flags: number): DecodeResult<true> {
     : invalid(`S_COMBAT flags 0x${flags.toString(16)} set reserved bits`);
 }
 
+/** A point an effect will be drawn at: a NaN would reach the renderer. */
+function checkPoint({ x, y, z }: Readonly<Vec3>): DecodeResult<true> {
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
+    ? decodeSuccess(true)
+    : invalid(`S_COMBAT point (${x}, ${y}, ${z}) is not finite`);
+}
+
 function readEvent(kind: number, reader: ByteReader): DecodeResult<CombatEvent> {
   switch (kind) {
     case CombatEventKind.Shot: {
@@ -165,7 +174,8 @@ function readEvent(kind: number, reader: ByteReader): DecodeResult<CombatEvent> 
       const damage = reader.u16();
       const zone = reader.u8();
       const flags = reader.u8();
-      for (const check of [checkId(victimId, "victimId"), checkZone(zone), checkFlags(flags)]) {
+      const point = readVec3(reader);
+      for (const check of [checkId(victimId, "victimId"), checkZone(zone), checkFlags(flags), checkPoint(point)]) {
         if (!check.ok) return check;
       }
       return decodeSuccess({
@@ -174,6 +184,7 @@ function readEvent(kind: number, reader: ByteReader): DecodeResult<CombatEvent> 
         damage,
         zone,
         killed: (flags & COMBAT_KILLED) !== 0,
+        point,
       });
     }
     case CombatEventKind.Damaged: {
@@ -193,6 +204,7 @@ function readEvent(kind: number, reader: ByteReader): DecodeResult<CombatEvent> 
       const killerId = reader.u16();
       const flags = reader.u8();
       const respawnMs = reader.u16();
+      const shotYaw = decodeYaw(reader.u16());
       for (const check of [checkId(victimId, "victimId"), checkId(killerId, "killerId"), checkFlags(flags)]) {
         if (!check.ok) return check;
       }
@@ -202,6 +214,7 @@ function readEvent(kind: number, reader: ByteReader): DecodeResult<CombatEvent> 
         killerId,
         headshot: (flags & COMBAT_HEADSHOT) !== 0,
         respawnMs,
+        shotYaw,
       });
     }
     case CombatEventKind.Respawn: {

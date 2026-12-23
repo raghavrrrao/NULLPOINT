@@ -5,7 +5,8 @@ import { PLAYER_CONFIG, createLogger } from "@nullpoint/shared";
 
 import { CHARACTER_GLTF_URL, resolveCharacterResource } from "./characterAssets.ts";
 import { createLocomotionClips, LocomotionClip } from "./clips.ts";
-import { buildHumanoidRig, QUATERNIUS_BONE_MAP } from "./humanoidRig.ts";
+import { buildHumanoidRig } from "./humanoidRig.ts";
+import { QUATERNIUS_BONE_MAP, QUATERNIUS_RIG } from "./quaterniusSkeleton.ts";
 import { createHumanoidRig, normalizeToHeight, type HumanoidRig } from "./rig.ts";
 
 const log = createLogger("character");
@@ -122,16 +123,6 @@ function createPlaceholderCharacter(): CharacterAsset {
   };
 }
 
-/**
- * The glTF specification places an asset's front on +Z; NULLPOINT uses −Z
- * throughout (`CLAUDE.md` §5). A spec-conforming asset therefore needs half a
- * turn, applied once at the model root.
- */
-const GLTF_FORWARD_CORRECTION = Math.PI;
-
-/** Quaternius bones run along +Y toward their child, unlike the placeholder's −Y. */
-const QUATERNIUS_REST_DIRECTION = new THREE.Vector3(0, 1, 0);
-
 async function loadGlbCharacter(url: string): Promise<CharacterAsset> {
   // The glTF references its buffer and textures by bare filename. Vite
   // fingerprints emitted assets, so those names no longer exist as paths —
@@ -152,8 +143,7 @@ async function loadGlbCharacter(url: string): Promise<CharacterAsset> {
   });
 
   const built = buildHumanoidRig(gltf.scene, QUATERNIUS_BONE_MAP, {
-    forwardCorrectionYaw: GLTF_FORWARD_CORRECTION,
-    restDirection: QUATERNIUS_REST_DIRECTION,
+    ...QUATERNIUS_RIG,
     targetHeight: PLAYER_CONFIG.standHeight,
   });
 

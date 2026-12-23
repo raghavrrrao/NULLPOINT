@@ -19,6 +19,7 @@ import {
   type Vec3,
 } from "@nullpoint/shared";
 
+import type { BloodEffects } from "../combat/BloodEffects.ts";
 import type { ImpactEffects } from "../combat/ImpactEffects.ts";
 import type { WeaponSystem } from "../combat/WeaponSystem.ts";
 import type { Player } from "../entities/Player.ts";
@@ -35,6 +36,8 @@ import type { HealthHud } from "../ui/HealthHud.ts";
 const STALE_SHOT_MS = 1000;
 /** Other players' shots waiting for the playback time at most. */
 const MAX_PENDING_SHOTS = 64;
+/** About where a rifle is fired from, above the feet, m: for which way sparks and blood fly. */
+const MUZZLE_HEIGHT = 1.4;
 
 export interface NetworkCombatOptions {
   readonly session: NetworkSession;
@@ -49,8 +52,17 @@ export interface NetworkCombatOptions {
   readonly death: DeathOverlay;
   /** World-space tracers and impacts for other players' shots. */
   readonly effects: ImpactEffects;
+  /** For every round that struck a player, whoever fired it. */
+  readonly blood: BloodEffects;
   /** Other players as drawn this frame. */
   readonly remotes: ReadonlyMap<number, RemotePlayer>;
+}
+
+/** Another player's shot, waiting for the playback time. */
+interface PendingShot {
+  readonly shot: ShotEvent;
+  /** It killed: its DEATH followed it (`NETWORK_PROTOCOL.md` §5.7). */
+  lethal: boolean;
 }
 
 /**
@@ -67,7 +79,7 @@ export interface NetworkCombatOptions {
 export class NetworkCombat {
   private readonly options: NetworkCombatOptions;
   private readonly fired: PredictedShot[] = [];
-  private readonly pendingShots: ShotEvent[] = [];
+  private readonly pendingShots: PendingShot[] = [];
   private readonly targets: ShotTarget[] = [];
   private readonly result = createShotResult();
   private readonly rayHit = PhysicsWorld.createRayHit();
@@ -138,7 +150,7 @@ export class NetworkCombat {
       case CombatEventKind.Shot:
         if (event.shooterId === localId) return;
         if (this.pendingShots.length >= MAX_PENDING_SHOTS) this.pendingShots.shift();
-        this.pendingShots.push(event);
+        this.pendingShots.push({ shot: event, lethal: false });
         return;
       case CombatEventKind.Hit:
         this.counts.hits += 1;
@@ -147,6 +159,7 @@ export class NetworkCombat {
         if (event.zone === HitZone.Head) this.counts.headshots += 1;
         this.lastHit = event;
         this.options.combatHud.showHitMarker(event.killed, event.zone === HitZone.Head);
+        this.bleed(this.options.player.position, event.point, event.killed);
         return;
       case CombatEventKind.Damaged:
         this.counts.damaged += 1;
@@ -157,7 +170,12 @@ export class NetworkCombat {
         return;
       case CombatEventKind.Death:
         this.lastDeath = event;
-        if (event.victimId !== localId) return;
+        this.markLethal(event.killerId);
+        if (event.victimId !== localId) {
+          this.options.remotes.get(event.victimId)?.showDeath(event.shotYaw);
+          return;
+        }
+        this.options.player.showDeath(event.shotYaw);
         this.counts.deaths += 1;
         this.options.health.set(0);
         this.options.death.show(this.nameOf(event.killerId), event.headshot, event.respawnMs);
@@ -184,14 +202,15 @@ export class NetworkCombat {
   frame(dt: number, playbackTimeMs: number, cameraYaw: number): void {
     this.viewTimeMs = playbackTimeMs;
     while (this.pendingShots.length > 0) {
-      const shot = this.pendingShots[0];
-      if (shot === undefined || shot.serverTimeMs > playbackTimeMs) break;
+      const pending = this.pendingShots[0];
+      if (pending === undefined || pending.shot.serverTimeMs > playbackTimeMs) break;
+      const { shot, lethal } = pending;
       this.pendingShots.shift();
       if (playbackTimeMs - shot.serverTimeMs > STALE_SHOT_MS) {
         this.counts.staleShots += 1;
         continue;
       }
-      this.showRemoteShot(shot);
+      this.showRemoteShot(shot, lethal);
     }
     this.options.health.update(dt);
     this.options.damage.update(this.options.player.position, cameraYaw, dt);
@@ -226,6 +245,8 @@ export class NetworkCombat {
       damageAngle: this.options.damage.angle,
       deathVisible: this.options.death.visible,
       deathText: this.options.death.killerText,
+      blood: this.options.blood.shown,
+      bloodInAir: this.options.blood.activeCount,
       pendingRemoteShots: this.pendingShots.length,
       lastHit: this.lastHit,
       lastDamaged: this.lastDamaged,
@@ -292,7 +313,26 @@ export class NetworkCombat {
     });
   }
 
-  private showRemoteShot(shot: ShotEvent): void {
+  /** The shot a death followed is the killer's latest. */
+  private markLethal(killerId: number): void {
+    for (let i = this.pendingShots.length - 1; i >= 0; i--) {
+      const pending = this.pendingShots[i];
+      if (pending?.shot.shooterId !== killerId) continue;
+      pending.lethal = true;
+      return;
+    }
+  }
+
+  /** Blood where the server says a round struck, thrown along the way it came from `feet`. */
+  private bleed(feet: Readonly<Vec3>, point: Readonly<Vec3>, lethal: boolean): void {
+    this.options.blood.splash(
+      point,
+      { x: point.x - feet.x, y: point.y - (feet.y + MUZZLE_HEIGHT), z: point.z - feet.z },
+      lethal,
+    );
+  }
+
+  private showRemoteShot(shot: ShotEvent, lethal: boolean): void {
     const remote = this.options.remotes.get(shot.shooterId);
     if (remote === undefined) return;
     this.counts.remoteShots += 1;
@@ -301,12 +341,13 @@ export class NetworkCombat {
       // The surface's own normal is not on the wire; facing back along the
       // shot is close enough for a spark.
       const dx = remote.position.x - shot.end.x;
-      const dy = remote.position.y + 1.4 - shot.end.y;
+      const dy = remote.position.y + MUZZLE_HEIGHT - shot.end.y;
       const dz = remote.position.z - shot.end.z;
       const length = Math.hypot(dx, dy, dz) || 1;
       normal = { x: dx / length, y: dy / length, z: dz / length };
     }
     remote.showShot(shot.end, this.options.effects, normal);
+    if (shot.outcome === ShotOutcome.Player) this.bleed(remote.position, shot.end, lethal);
   }
 
   /** A spark's facing for a predicted wall hit: back toward the muzzle. */

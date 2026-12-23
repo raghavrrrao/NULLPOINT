@@ -8,6 +8,7 @@ import {
   MAX_HEALTH,
   TRAINING_GAMEPLAY,
 } from "../../packages/shared/src/index.ts";
+import { LOW_HEALTH } from "../../packages/client/src/ui/HealthHud.ts";
 import { aimAt, applyMouseDelta, engagePointerLock, frames, pixelsFor } from "./helpers.ts";
 import {
   LocalServer,
@@ -207,6 +208,40 @@ function consoleErrors(joined: JoinedPage, allowConnectionErrors = false): strin
   );
 }
 
+/** One drawn frame of a player's screen: how red its edges are, and what the health bar says. */
+interface ScreenFrame {
+  tint: number;
+  health: number;
+  low: boolean;
+}
+
+/** Keeps every frame the page draws from now on. A flash lasts 0.6 s: asked for, it would be missed. */
+async function recordScreen(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const find = (id: string): Element => {
+      const element = document.querySelector(`[data-testid="${id}"]`);
+      if (element === null) throw new Error(`no ${id}`);
+      return element;
+    };
+    const [vignette, bar, value] = [find("damage-vignette"), find("health"), find("health-value")];
+    const kept: ScreenFrame[] = [];
+    (window as unknown as { __screen__: ScreenFrame[] }).__screen__ = kept;
+    const keep = (): void => {
+      kept.push({
+        tint: Number(getComputedStyle(vignette).opacity),
+        health: Number(value.textContent),
+        low: bar.classList.contains("low"),
+      });
+      requestAnimationFrame(keep);
+    };
+    requestAnimationFrame(keep);
+  });
+}
+
+function recordedScreen(page: Page): Promise<ScreenFrame[]> {
+  return page.evaluate(() => (window as unknown as { __screen__: ScreenFrame[] }).__screen__);
+}
+
 /** Bravo steps 5 m out in front of the spawn, into alpha's line of fire. */
 async function bravoStepsOut(bravo: JoinedPage): Promise<void> {
   const from = (await netState(bravo.page)).state.position;
@@ -244,6 +279,7 @@ test("each player's hits land on the other, as the server decides, and each sees
   expect(landed.hits).toBe(1);
   const dealt = landed.damageDealt;
   expect(dealt).toBe(oneHit(landed));
+  expect(landed.blood, "one hit, one splash, and none for a miss before it").toEqual({ hits: 1, kills: 0 });
 
   const victim = await untilNetCombat(bravo.page, "bravo's health to fall", (c) => c.health === MAX_HEALTH - dealt);
   expect(victim.damageTaken).toBe(dealt);
@@ -252,7 +288,9 @@ test("each player's hits land on the other, as the server decides, and each sees
   expect(victim.damageArcs).toBeGreaterThanOrEqual(1);
   // Alpha is behind bravo, who faces away down the lane.
   expect(Math.abs(victim.damageAngle)).toBeGreaterThan(2.3);
-  await untilNet(bravo.page, "bravo to see alpha's shot", (_, net) => requireRemote(net, "alpha").shotsShown >= 1);
+  const { shotsFired } = (await combat(alpha.page)).weapon;
+  await untilNet(bravo.page, "bravo to see alpha's shot", (_, net) => requireRemote(net, "alpha").shotsShown >= shotsFired);
+  expect((await combat(bravo.page)).blood, "the victim sees the same").toEqual({ hits: 1, kills: 0 });
   await untilNet(alpha.page, "alpha to see bravo's health", (_, net) => requireRemote(net, "bravo").health === MAX_HEALTH - dealt);
 
   // Alpha's ammunition, predicted, is the server's.
@@ -312,6 +350,7 @@ test("a kill: the victim sees who killed them and a countdown, then respawns who
   const killer = await untilNetCombat(alpha.page, "alpha's kill", (c) => c.kills >= 1);
   await alpha.page.mouse.up({ button: "left" });
   expect(killer.killMarkers).toBeGreaterThanOrEqual(1);
+  expect(killer.blood, "a splash for every hit, and the bigger one once").toEqual({ hits: killer.hits - 1, kills: 1 });
 
   const dead = await untilNetCombat(bravo.page, "bravo's death screen", (c) => c.deathVisible);
   expect(dead.dead).toBe(true);
@@ -321,11 +360,18 @@ test("a kill: the victim sees who killed them and a countdown, then respawns who
   await expect(bravo.page.getByTestId("death-killer")).toHaveText(/^Eliminated by alpha/);
   await expect(bravo.page.getByTestId("death-countdown")).toHaveText(/^Respawning/);
   await untilNet(alpha.page, "alpha to see bravo down", (_, net) => requireRemote(net, "bravo").dead);
+  const lying = await untilNet(alpha.page, "alpha to see bravo fall", (_, net) => {
+    const { dead: gone, fall } = requireRemote(net, "bravo");
+    return !gone || fall > 0.9;
+  });
+  expect(requireRemote(lying.net, "bravo").fall).toBeGreaterThan(0.9);
   // Bravo sees their own character fall as alpha sees it — not standing, rifle
   // up, behind the death panel. (Found in the Phase 5 screenshots.)
   const fallen = await untilNet(bravo.page, "bravo's own character to fall", (state, net) => !net.combat.dead || state.playerFall > 0.9);
   if (fallen.net.combat.dead) expect(fallen.state.playerFall).toBeGreaterThan(0.9);
   else throw new Error("bravo respawned before their own character was seen to fall");
+
+  expect(fallen.net.combat.blood, "bravo sees the same splashes").toEqual(killer.blood);
 
   // Dead, bravo cannot move or fire, whatever the keys say.
   const fell = (await netState(bravo.page)).state.position;
@@ -347,13 +393,69 @@ test("a kill: the victim sees who killed them and a countdown, then respawns who
   expect(await healthText(bravo.page)).toBe(String(MAX_HEALTH));
   await untilNet(alpha.page, "alpha to see bravo up", (_, net) => {
     const seen = requireRemote(net, "bravo");
-    return !seen.dead && seen.health === MAX_HEALTH;
+    return !seen.dead && seen.health === MAX_HEALTH && seen.fall === 0;
   });
   const respawned = (await netState(bravo.page)).state.position;
   expect(horizontalDistance(respawned, SPAWN)).toBeLessThan(3);
   // A respawn is a new life at a spawn: standing at once, not getting up.
   expect((await netState(bravo.page)).state.playerFall).toBe(0);
 
+  expect(consoleErrors(alpha)).toEqual([]);
+  expect(consoleErrors(bravo)).toEqual([]);
+});
+
+test("the screen flashes red for a hit and at no other time, through a death and back", async ({ browser }) => {
+  // From the first playtest: the edges of the screen were red, hit or not.
+  const live = await start();
+  const alpha = await join("alpha", live, browser);
+  const bravo = await join("bravo", live, browser);
+  await seeEachOther(alpha, bravo);
+  await recordScreen(bravo.page);
+  await bravoStepsOut(bravo);
+  expect(await engagePointerLock(alpha.page)).toBe(true);
+
+  const vignette = bravo.page.getByTestId("damage-vignette");
+  const bar = bravo.page.getByTestId("health");
+  await expect(vignette).toHaveCSS("opacity", "0");
+  await expect(bar).not.toHaveClass(/low/);
+
+  // Down to the last quarter, letting the flash die away after each hit.
+  let health = MAX_HEALTH;
+  while (health > ASSAULT_RIFLE.damage) {
+    await hitOnce(alpha.page, "bravo");
+    health = (await untilNetCombat(bravo.page, "bravo's health to fall", (c) => c.health < health)).health;
+    await expect(vignette).toHaveCSS("opacity", "0");
+  }
+  expect(health).toBe(ASSAULT_RIFLE.damage);
+  // Low on health with nobody shooting: the bar says so, the screen does not.
+  await expect(bar).toHaveClass(/low/);
+  await frames(bravo.page, 20);
+  await expect(bar).toHaveClass(/low/);
+  await expect(vignette).toHaveCSS("opacity", "0");
+
+  await hitOnce(alpha.page, "bravo");
+  await untilNetCombat(bravo.page, "bravo's death", (c) => c.dead);
+  const { damaged } = await untilNetCombat(bravo.page, "bravo to respawn", (c) => !c.dead && !c.deathVisible && c.respawns === 1, 600);
+  await frames(bravo.page, 20);
+  await expect(vignette).toHaveCSS("opacity", "0");
+  await expect(bar).not.toHaveClass(/low/);
+  expect(await healthText(bravo.page)).toBe(String(MAX_HEALTH));
+
+  // Every frame bravo was shown, in order.
+  const shown = await recordedScreen(bravo.page);
+  let flashes = 0;
+  shown.forEach((frame, i) => {
+    const previous = shown[i - 1] ?? frame;
+    const told = `frame ${i} of ${shown.length}: ${JSON.stringify(previous)}, then ${JSON.stringify(frame)}`;
+    if (frame.health === MAX_HEALTH) expect(frame.tint, `red at full health, ${told}`).toBe(0);
+    if (frame.tint > previous.tint) {
+      flashes += 1;
+      expect(frame.health, `redder without a hit, ${told}`).toBeLessThan(previous.health);
+    }
+    expect(frame.low, told).toBe(frame.health > 0 && frame.health < LOW_HEALTH);
+  });
+  expect(flashes, "a flash for every hit").toBe(damaged);
+  expect(shown.some((frame) => frame.low && frame.tint === 0), "low health without the red").toBe(true);
   expect(consoleErrors(alpha)).toEqual([]);
   expect(consoleErrors(bravo)).toEqual([]);
 });
@@ -454,6 +556,7 @@ test("a wall between them stops every shot", async ({ browser }) => {
   expect(shooter.hits).toBe(0);
   expect(shooter.hitMarkers).toBe(0);
   expect(target.damaged).toBe(0);
+  expect([shooter.blood, target.blood], "no blood for a miss").toEqual([{ hits: 0, kills: 0 }, { hits: 0, kills: 0 }]);
   expect(target.health).toBe(MAX_HEALTH);
   expect(live.server.combatDiagnostics.shotsHit).toBe(0);
 });

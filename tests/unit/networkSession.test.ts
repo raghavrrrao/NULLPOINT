@@ -245,14 +245,14 @@ describe("NetworkSession: combat (v4)", () => {
     sockets[0]?.deliver(welcome(4, TOKEN_A));
     sockets[0]?.deliver({
       type: ServerMessageType.Combat,
-      event: { kind: CombatEventKind.Hit, victimId: 7, damage: 50, zone: 2, killed: false },
+      event: { kind: CombatEventKind.Hit, victimId: 7, damage: 50, zone: 2, killed: false, point: { x: 1, y: 1.5, z: -3 } },
     });
     const dead = snapshot(3, 4, 2, 0);
     if (dead.type !== ServerMessageType.Snapshot) throw new Error("not a snapshot");
     sockets[0]?.deliver({ ...dead, self: { ...dead.self, respawnMs: 2500, magazine: 12 } });
     session.pump();
     assert.deepEqual(heard, ["start:4", `combat:${CombatEventKind.Hit}`, "local:2"]);
-    assert.deepEqual(combat[0], { kind: CombatEventKind.Hit, victimId: 7, damage: 50, zone: 2, killed: false });
+    assert.deepEqual(combat[0], { kind: CombatEventKind.Hit, victimId: 7, damage: 50, zone: 2, killed: false, point: { x: 1, y: 1.5, z: -3 } });
     assert.equal(selves[0]?.respawnMs, 2500);
     assert.equal(selves[0]?.magazine, 12);
   });

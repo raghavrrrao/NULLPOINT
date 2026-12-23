@@ -277,7 +277,7 @@ test.describe("map 01 camera", () => {
     // wall, the boom sweep found no room at all, and the camera sat in the
     // character's head — and in the wall — for the whole walk.
     expect(Math.min(...samples.map((s) => s.cameraBoom)), "nothing is behind, so no compression").toBeGreaterThan(3.0);
-    expect(Math.max(...samples.map((s) => s.cameraLift)), "and no tilt").toBeLessThan(0.05);
+    expect(Math.max(...samples.map((s) => s.cameraOffAim)), "and no tilt").toBeLessThan(0.001);
     expect(Math.max(...samples.map((s) => s.cameraPosition[0])), "camera stays this side of the wall").toBeLessThan(16.2);
     expect(watcher.errors).toEqual([]);
   });
@@ -306,7 +306,7 @@ test.describe("map 01 camera", () => {
     await frames(page, 40);
     const open = await snapshot(page);
     expect(open.cameraBoom).toBeGreaterThan(3.0);
-    expect(open.cameraLift).toBeLessThan(0.05);
+    expect(open.cameraOffAim).toBeLessThan(0.001);
 
     // Hard against the full-height entry wall.
     await teleport(page, -14.5, 0.6, 12);
@@ -318,7 +318,7 @@ test.describe("map 01 camera", () => {
     await frames(page, 70);
     const recovered = await snapshot(page);
     expect(recovered.cameraBoom, "and ease back out").toBeGreaterThan(3.0);
-    expect(recovered.cameraLift).toBeLessThan(0.05);
+    expect(recovered.cameraOffAim).toBeLessThan(0.001);
   });
 
   test("never places the camera outside the boundary", async ({ page }) => {

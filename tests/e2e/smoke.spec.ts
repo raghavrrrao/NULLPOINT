@@ -23,6 +23,13 @@ test.describe("startup", () => {
     expect(watcher.failedRequests, `failed requests: ${watcher.failedRequests.join(" | ")}`).toEqual([]);
   });
 
+  test("does not tint the screen red when nobody has been hit", async ({ page }) => {
+    // Regression: only networked play hid the damage vignette, so the sandbox
+    // was red around the edges from the first frame to the last.
+    await startGame(page);
+    await expect(page.getByTestId("damage-vignette")).toHaveCSS("opacity", "0");
+  });
+
   test("F3 hides the whole development HUD, title and frame included, and shows it again", async ({ page }) => {
     // Found in the Phase 5 screenshots: F3 hid the readout but left its titled
     // frame on screen, an empty "NULLPOINT" box.

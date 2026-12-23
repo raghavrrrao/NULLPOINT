@@ -108,6 +108,11 @@ export class FootGrounding {
     }
   }
 
+  /** Forgets the correction: the pose it was for is gone. */
+  reset(): void {
+    this.correction = 0;
+  }
+
   /** Current correction, metres. Development hook. */
   get offset(): number {
     return this.correction;

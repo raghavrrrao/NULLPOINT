@@ -28,7 +28,7 @@ import { decodeSnapshot, writeSnapshot } from "./snapshotCodec.ts";
 const NO_RESUME_TOKEN = new Uint8Array(RESUME_TOKEN_BYTES);
 
 /**
- * Protocol v4 encode/decode. Snapshots (`snapshotCodec.ts`) and the combat
+ * Protocol v5 encode/decode. Snapshots (`snapshotCodec.ts`) and the combat
  * messages (`combatCodec.ts`) are written and read in their own modules; this
  * one dispatches, and holds everything else.
  *

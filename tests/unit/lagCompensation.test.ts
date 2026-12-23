@@ -8,11 +8,14 @@ import {
   createRewoundPlayer,
   rewindTime,
   sampleHistory,
+  strideGait,
+  strideSpeed,
   type RewindableState,
   type TimedStates,
 } from "../../packages/shared/src/combat/lagCompensation.ts";
+import { PLAYER_CONFIG } from "../../packages/shared/src/constants/player.ts";
 import { StateFlag } from "../../packages/shared/src/protocol/constants.ts";
-import { HitboxGait, hitboxGait } from "../../packages/shared/src/combat/hitbox.ts";
+import { HitboxGait } from "../../packages/shared/src/combat/hitbox.ts";
 import { EntityInterpolator, createRemotePose } from "../../packages/client/src/net/Interpolator.ts";
 
 interface Recorded extends RewindableState {
@@ -155,10 +158,10 @@ describe("sampleHistory", () => {
     const interpolator = new EntityInterpolator();
     const history: TimedStates[] = [];
     // A winding path whose speed rises and falls across the walk, run and
-    // sprint thresholds, so the gait changes from one pair to the next.
+    // sprint thresholds, slowly enough for the stride to follow it there.
     const at = { x: 0, z: 0 };
     const path = (i: number): Recorded => {
-      const speed = 4 + 4 * Math.sin(i * 0.7);
+      const speed = 4 + 4 * Math.sin(i * 0.25);
       at.x += Math.cos(i * 0.3) * speed * 0.05;
       at.z += Math.sin(i * 0.3) * speed * 0.05;
       return state(4, at.x, at.z, {
@@ -167,7 +170,7 @@ describe("sampleHistory", () => {
         yaw: Math.atan2(Math.sin(2.6 + i * 0.9), Math.cos(2.6 + i * 0.9)),
       });
     };
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 26; i++) {
       const timeMs = 1000 + i * 50;
       const recorded = path(i);
       history.push(entry(timeMs, recorded));
@@ -175,7 +178,7 @@ describe("sampleHistory", () => {
     }
     const pose = createRemotePose();
     const gaits = new Set<number>();
-    for (let timeMs = 1000; timeMs <= 1750; timeMs += 7) {
+    for (let timeMs = 1000; timeMs <= 2250; timeMs += 7) {
       assert.equal(interpolator.sample(timeMs, pose), true);
       assert.equal(sampleHistory(history, timeMs, 4, out), true);
       assert.ok(Math.abs(out.feet.x - pose.position.x) < 1e-12, `x at ${timeMs}`);
@@ -183,11 +186,76 @@ describe("sampleHistory", () => {
       assert.ok(Math.abs(out.feet.z - pose.position.z) < 1e-12, `z at ${timeMs}`);
       assert.equal(out.crouched, (pose.stateFlags & StateFlag.Crouched) !== 0, `crouch at ${timeMs}`);
       assert.ok(Math.abs(out.yaw - pose.yaw) < 1e-12, `facing at ${timeMs}: ${out.yaw} rewound, ${pose.yaw} drawn`);
-      const drawnGait = hitboxGait(pose.travelSpeed, pose.stateFlags);
+      const drawnGait = strideGait(pose.strideSpeed, pose.stateFlags);
       assert.equal(out.gait, drawnGait, `gait at ${timeMs}`);
       gaits.add(drawnGait);
     }
     // Every gait was drawn somewhere on the path: the comparison is not vacuous.
     assert.deepEqual([...gaits].sort(), [HitboxGait.Upright, HitboxGait.Run, HitboxGait.Sprint]);
+  });
+});
+
+describe("strideSpeed", () => {
+  const { sprintSpeed, runSpeed } = PLAYER_CONFIG;
+  const stateOf = (recorded: TimedStates): RewindableState | undefined => recorded.states.get(2);
+
+  /** Twenty-one snapshots of someone covering `pace(step)` m/s in each step between them. */
+  function moving(pace: (step: number) => number, inTheAir: (snapshot: number) => boolean = () => false): TimedStates[] {
+    let z = 0;
+    return Array.from({ length: 21 }, (_, i) => {
+      if (i > 0) z -= pace(i) * 0.05;
+      const recorded = state(2, 0, z);
+      return entry(1000 + i * 50, inTheAir(i) ? { ...recorded, stateFlags: 0 } : recorded);
+    });
+  }
+
+  it("is the speed travelled, at a steady pace", () => {
+    const history = moving(() => sprintSpeed);
+    for (const timeMs of [1100, 1512, 2000, 2100]) {
+      assert.ok(Math.abs(strideSpeed(history, stateOf, timeMs) - sprintSpeed) < 1e-9, `at ${timeMs}`);
+    }
+  });
+
+  it("eases from one pace to the next, as the body on screen does", () => {
+    // Sprinting until 1500, then standing.
+    const history = moving((step) => (step <= 10 ? sprintSpeed : 0));
+    const gaitAt = (timeMs: number): HitboxGait => strideGait(strideSpeed(history, stateOf, timeMs), StateFlag.Grounded);
+    assert.equal(gaitAt(1500), HitboxGait.Sprint);
+    assert.equal(gaitAt(1530), HitboxGait.Sprint, "not upright the moment they stop");
+    assert.equal(gaitAt(1600), HitboxGait.Run);
+    assert.equal(gaitAt(1700), HitboxGait.Upright, "nor for long after");
+  });
+
+  it("does not stand someone up for turning back", () => {
+    // Out and back at a sprint: for a step in between they get nowhere.
+    const history = moving((step) => (step < 10 ? sprintSpeed : step === 10 ? 0 : -sprintSpeed));
+    for (let timeMs = 1400; timeMs <= 1700; timeMs += 5) {
+      const gait = strideGait(strideSpeed(history, stateOf, timeMs), StateFlag.Grounded);
+      assert.notEqual(gait, HitboxGait.Upright, `at ${timeMs}`);
+    }
+  });
+
+  it("lets a stride go in the air and picks it up on landing", () => {
+    // Off the ground from the snapshot at 1500 to the one at 1900, at a run throughout.
+    const history = moving(() => runSpeed, (snapshot) => snapshot >= 10 && snapshot < 18);
+    const at = (timeMs: number): number => strideSpeed(history, stateOf, timeMs);
+    assert.ok(at(1450) > runSpeed - 1e-9);
+    assert.ok(at(1880) < 1, `still striding at ${at(1880).toFixed(1)} m/s in the air`);
+    assert.ok(at(1950) < at(2000), "and gathers it again");
+  });
+
+  it("takes no stride from a teleport, nor more than a sprint from a respawn close by", () => {
+    const jumped = [entry(1000, state(2, 0, 0)), entry(1050, state(2, TELEPORT_DISTANCE + 1, 0))];
+    assert.equal(strideSpeed(jumped, stateOf, 1040), 0);
+    const nearby = [entry(1000, state(2, 0, 0)), entry(1050, state(2, TELEPORT_DISTANCE - 1, 0))];
+    assert.equal(strideSpeed(nearby, stateOf, 1040), sprintSpeed);
+  });
+
+  it("makes do with what is recorded", () => {
+    assert.equal(strideSpeed([], stateOf, 1000), 0);
+    assert.equal(strideSpeed([entry(1000, state(2, 0, 0))], stateOf, 1000), 0);
+    // Joined two snapshots ago: only the last step is theirs.
+    const joined = [entry(1000), entry(1050, state(2, 0, 0)), entry(1100, state(2, 0, -0.26))];
+    assert.ok(Math.abs(strideSpeed(joined, stateOf, 1080) - runSpeed) < 1e-9);
   });
 });

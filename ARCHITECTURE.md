@@ -84,7 +84,7 @@ NULLPOINT/
 │           ├── sim/          Rapier world, clock, fixed-tick loop, server player
 │           ├── rooms/        Room container, player registry, spawning, snapshots
 │           ├── combat/       Weapons, health, shot resolution, death and respawn (Phase 5)
-│           ├── match/        Match rules, scoring, respawn (Phase 6)
+│           ├── match/        Match rules, scoring, respawn (Match Flow)
 │           ├── persistence/  Firebase Admin, stat writes (Phase 7)
 │           └── config/       Env parsing, runtime configuration
 │
@@ -220,23 +220,48 @@ between the previous and current simulation states by `alpha`.
 - One `WebGLRenderer`. WebGL2 required.
 - Scene graph is a **view** of simulation state. Render objects hold a reference
   to an entity id, never authoritative data.
-- Camera rig: a third-person boom arm anchored to the player's head position,
-  with a spring-arm collision query so the camera pulls in rather than clipping
-  through geometry. Pitch is clamped; yaw drives the character's aim direction.
-- **Follow and collision, as tuned after the Phase 4 playtest.**
-  - *Pivot follow.* The pivot follows the character across the ground at
-    `followDamp` (20 /s), and up and down at the looser `verticalFollowDamp`
-    (9 /s). It never trails more than `maxVerticalLag` (0.45 m), so a stair,
-    a step or a landing no longer jolts the view, while a fall stays in frame.
-  - *Shoulder sweep.* Before the boom is swept, the shoulder offset is swept
-    on its own, from the pivot towards the shoulder. A wall at the shoulder
-    therefore shortens the offset, not the boom: the camera keeps its distance
-    instead of being dragged into the back of the head and lifted. The offset
-    is cut at once and eases back out (`reboundDamp`) as a share of the offset
-    wanted, so it is never cut short of where it was heading.
-  - *Lift threshold.* The anti-corner lift starts only when the boom is
-    stopped short of `comfortableDistance`, lowered from 2.4 m to 1.5 m.
-    Running past cover no longer tilts the view.
+- Camera rig: a third-person boom arm anchored to the player's head position.
+  Pitch is clamped; yaw drives the character's aim direction.
+- **Walls move the camera. They never turn it.** The view points exactly where
+  the player aims, because that is what the command carries and what the server
+  traces a shot along. An earlier design swung the camera overhead when its room
+  ran short and tilted the view with it, up to 69° away from where the shots
+  went; the first two-browser playtest found it.
+- *Pivot follow.* The pivot follows the character across the ground at
+  `followDamp` (20 /s), and up and down at the looser `verticalFollowDamp`
+  (9 /s). It never trails more than `maxVerticalLag` (0.45 m), so a stair, a
+  step or a landing does not jolt the view, while a fall stays in frame.
+- **Camera collision** (`cameraCollision.ts`, tuned in `CAMERA_CONFIG`) has four
+  parts:
+  1. *Where the camera can be* (`cameraSweeps.ts`). A 0.22 m sphere is swept
+     from inside the character's capsule up to the pivot, across to where the
+     pivot trails, up by the rise, right by the shoulder offset, then back along
+     the boom. Each leg starts where the last one ended, so the camera is never
+     on the far side of anything, and never less than 0.22 m from a surface.
+     No minimum distance is enforced: enforcing one means looking through walls.
+  2. *Where it is heading* (`cameraLookAhead.ts`). The same sweeps are asked
+     what the walls will allow over the next 0.5 s, if the player keeps moving
+     and turning as they are. The look-ahead slides along walls as the character
+     does, falls when they fall, and times each edge it finds. The boom spends
+     that time closing in, at up to 12 m/s (18 for a wall seen late), rather than
+     arriving in one frame. The camera also rises, by up to 0.4 m (0.6 m
+     crouched), when that keeps the boom long over low cover, or shows the view
+     over the character's head beside a wall that takes the shoulder offset.
+  3. *How it lets go* (`cameraGive.ts`). Critically damped from rest, about 0.6 s
+     to 90 %. When an edge clears it waits first, until the player has moved
+     0.75 m or turned 0.15 rad from there, or for 0.6 s. Otherwise aiming past a
+     pillar pumps the boom in and out with every small correction.
+  4. *When there is no room* (`CharacterFade.ts`). With the player's back against
+     a wall, the wall is 0.36 m behind the pivot and the sphere needs 0.22 m of
+     that. No camera position is both further back and outside the wall, so the
+     character and rifle fade instead, from 0.7 m to 0.35 m of the camera. They
+     are dithered, not blended, on that player's own screen only, and their
+     shadow stays.
+
+  What the walls allow *this frame* always wins over the easing, so a wall that
+  nobody could see coming (a flick of the mouse, a sudden change of direction)
+  still cuts. It costs about 50 sweeps a frame, 220 at most: 0.2 ms in Node on
+  the development machine.
 - **Horizontal look is unbounded.** The camera's yaw accumulates without limit
   and is never wrapped, clamped or reset — turning right past a full circle
   continues to 2π, 4π and beyond. Rendering uses that raw value; only gameplay
@@ -400,10 +425,12 @@ each was found by a correction that should not have happened:
    can mirror the static map and nothing else. So neither world is stepped
    after the map is built: capsules are moved and **synced**
    (`propagateModifiedBodyPositionsToColliders`), never indexed, and the broad
-   phase holds the static map alone, identically on both sides. One
-   consequence: **players do not collide with each other** (`PROJECT.md` §6,
-   Assumption A-1). The offline sandbox still steps, because its bots and
-   moving targets need to be seen.
+   phase holds the static map alone, identically on both sides. Placing a
+   capsule syncs it at once (`placeCapsule`): a crouch resizes and places it in
+   the middle of a tick, and the move that follows is solved from the collider.
+   One consequence of not stepping: **players do not collide with each other**
+   (`PROJECT.md` §6, Assumption A-1). The offline sandbox still steps, because
+   its bots and moving targets need to be seen.
 
 Reconciliation is still the safety net. It catches what exactness cannot
 promise: a player simulated without input after the starvation window (§5.3),
@@ -442,13 +469,15 @@ GLTF file  ──►  characterAssets  ──►  CharacterAsset  ──►  hum
    to the procedural placeholder rig if anything fails. The placeholder is kept
    deliberately: it keeps the game runnable without an asset, and it keeps a
    second rig honest about the assumptions in the posing code.
-3. **`humanoidRig.ts` — bone mapping.** Real bone names appear here and nowhere
-   else. Gameplay asks for `HumanoidBone.RightHand`, not `hand_r`. A rig missing
-   a gameplay-required joint fails the load rather than substituting a plausible
-   neighbour. Segment lengths for IK are **measured from the asset's own bind
-   pose**, never assumed.
+3. **`humanoidRig.ts` — bone mapping.** Gameplay asks for
+   `HumanoidBone.RightHand`, not `hand_r`. A rig missing a gameplay-required
+   joint fails the load rather than substituting a plausible neighbour. Segment
+   lengths for IK are **measured from the asset's own bind pose**, never assumed.
+   What is particular to one asset (its bone names, where its palms are, how it
+   stands) is data in a file of its own: `quaterniusSkeleton.ts` for the shipped
+   character. A replacement character needs its own such file.
 4. **`weaponPose.ts` — posing.** Places the weapon from the aim direction, then
-   solves both arms onto its grips.
+   solves both arms onto its grips (*Holding the rifle*, below).
 
 Three conventions make an arbitrary asset usable:
 
@@ -468,6 +497,43 @@ Three conventions make an arbitrary asset usable:
   reason.
 
 Rendering-only. Nothing here writes simulation state.
+
+#### Holding the rifle
+
+The upper body is posed every frame, after the mixer has written the locomotion
+clip, and for remote players exactly as for the local one. The order matters:
+
+```
+torso, neck, head  →  weapon placed from the aim  →  shoulder blades reach  →  both arms onto the grips
+   (torsoPose)              (weaponPose)               (weaponHold)              (weaponHold, armIK)
+```
+
+- **A grip is where the middle of a *palm* rests**, with the direction of the
+  fingers and of the thumb. The wrist follows from it. Both hands used to take
+  the rifle's own orientation, with the *wrist* on the grip, which stood them
+  flat against the rifle with the wrists bent by up to 109°.
+- **Every angle is about the character's axes, and tips back when positive.** The
+  rig turns it into a bone's own rotation (`TurnedBone`). The two skeletons'
+  bones face opposite ways, so a number written straight to `rotation.x` leans
+  one back and the other forward. That is how the shipped character came to look
+  at the floor when its player looked up, while the placeholder was right. The
+  `torsoPitch` and `headPitch` hooks measure where the chest and face *point*,
+  for the same reason: read off the bone, they agreed with the mistake.
+- **Posture belongs to the skeleton** (`Posture`): how far the chest, neck and
+  head lean at a level aim, how much of the aim each takes, and what a crouch
+  adds. The shipped character's is *fitted* so that the drawn head stays on the
+  head's hit volume (`PROJECT.md` A-16). The volumes are gameplay and did not
+  move; the drawing follows them.
+- **The support hand always reaches.** The shoulder blade swings forward by up to
+  28° first. If the grip is still out of reach, the weapon comes to the hand,
+  without changing where the barrel points.
+- **`armIK.ts`** solves the upper arm's direction and its elbow axis together, so
+  the forearm only folds, and passes 60 % of the hand's twist up the forearm.
+  Fingers close once, when a weapon is equipped.
+- **Firing brings the rifle up.** A sprint carries it low and across the body, but
+  the server fires from the nominal muzzle along the aim whatever is drawn. So
+  each round holds the rifle in its firing pose for half a second
+  (`FIRING_READY_SECONDS`), for the local player and for everyone else.
 
 #### Locomotion
 
@@ -514,9 +580,12 @@ so dropping in a real animation library later replaces them piecemeal with no
 code change.
 
 `AnimationController` selects the clip from the simulated movement state. It
-resolves two cases the movement state machine does not distinguish: a crouch that
-is not moving (`CROUCH_IDLE`, so the feet do not shuffle on the spot) and
-touchdown (`LAND`, a one-shot compression).
+resolves three cases the movement state machine does not distinguish: a crouch
+that is not moving (`CROUCH_IDLE`, so the feet do not shuffle on the spot); a
+crouch in the air, drawn crouched because the capsule and the hit volumes are; and
+touchdown (`LAND`, a one-shot compression), only for someone who comes down
+standing or walking. A run, a sprint or a crouch takes a landing in its stride,
+since its hit volumes are already there.
 
 **No root motion, anywhere.** The mixer poses bones beneath the character root;
 the root itself is placed by the physics step. Animation reads movement state and
@@ -530,7 +599,13 @@ above it. `footGrounding.ts` measures the lower foot each frame and offsets the
 pelvis to put it back where the bind pose has it — a value read from the asset,
 so it is right for any rig. The correction is damped rather than exact, which
 removes the average error without cancelling the vertical bob that gives a stride
-its weight, and it releases while airborne where feet should hang free.
+its weight, and it releases while airborne where feet should hang free (unless
+drawn up in a crouch, when they are at the foot of the capsule, as on the floor).
+
+**Every player drawn is grounded, not only the local one.** The hit volumes are
+measured on a grounded character. Remote players used to be left to their clips
+alone, which floated a sprinter: about half of the rounds aimed at a sprinting
+player's drawn head missed it.
 
 It moves one bone inside the model. The collider, the simulation and the camera
 are untouched.
@@ -585,8 +660,29 @@ cannot know. Everything else comes from the server.
 | `core/NetworkCombat` | For each predicted shot: the shared `resolveShot` against the map and the remote players as drawn, **only for the tracer**, and a `C_SHOT` with the camera offset (clamped, in millimetres) and the playback time. For each `S_COMBAT` event: hit markers from `HIT` alone, the health HUD and damage arcs from `DAMAGED`, the death screen from `DEATH`. Other players' shots wait until the playback time reaches them, so a flash comes from where the shooter is drawn. |
 | `net/SessionQueue` | Holds events for the game loop. A background tab keeps receiving: the local state keeps only its newest copy, even with combat events between, and combat events are capped at 256, oldest dropped. They are cosmetic, since the state they announce comes in snapshots too. |
 | `ui/HealthHud`, `ui/DamageIndicator`, `ui/DeathOverlay` | DOM, updated only when a value changes. Health is shown, never predicted. |
-| `entities/RemotePlayer` | The same rifle, socket and arm IK as the local player; aim and reload stances from `stateFlags`; a toppled pose while health is 0. Both are procedural, interim until there are clips. |
+| `entities/RemotePlayer` | The same rifle, socket and arm IK as the local player; aim and reload stances from `stateFlags`; the shared death pose while health is 0 (*Death as drawn*, below). All procedural, interim until there are clips. |
+| `combat/BloodEffects` | Drops and mist for every round that struck a player, from fixed pools: 160 drops in one instanced draw, 8 puffs. No decals. The shooter's are drawn from `HIT.point`; everyone else's, the victim's included, with the `SHOT` they belong to. A `SHOT` that a `DEATH` followed gets the lethal size. Nothing else can make blood, a predicted hit least of all. |
 
+- **Death as drawn** (`character/deathPose.ts`, with its keys in
+  `deathKeys.ts`). One module draws the local player's body and everyone
+  else's. It is a function of three things: the seconds since the death, the
+  way the killing round went (`DEATH.shotYaw`) and the pose the player was
+  killed in. So two clients that agree on those draw the same body, with no
+  ragdoll to keep in step. It takes over the whole skeleton: the mixer, the
+  foot grounding and the weapon pose do not run, so neither the dead player's
+  mouse nor their last stride moves the body.
+  - The body falls along the shot: on its back, or on its face when hit from
+    behind. A client that joined later was told no direction, and shows it
+    already lying, fallen backward.
+  - Each frame the lowest joint is put on the character's floor, so the body
+    neither sinks nor floats. Level rays keep it out of walls by sliding the
+    feet back.
+  - The order of the hold is reversed: the rifle is laid on the floor beside
+    the body, and the right hand follows it.
+  - The death moves a node *inside* the character. The character's own position
+    is still the server's. A respawn gives every bone back its rest pose and
+    restarts the mixer, which writes a bone only when its value changes and
+    would otherwise leave limbs lying.
 - **Order on the wire.** `NetworkSession.flush` sends a tick's shot reports
   ahead of the `C_INPUT` carrying their command, so the server holds the
   report when the command fires it (`NETWORK_PROTOCOL.md` §4.5). Reports never
@@ -792,9 +888,12 @@ trade kills.
   Their sizes are measured on the drawn model (`PROJECT.md` A-16). The rewind
   blends the facing as the client's interpolator does, the short way round,
   so the head is where the shooter saw it. Running and sprinting lower and
-  advance the head (`HitboxGait`); the gait is read from the speed travelled
-  between the two recorded states the rewind blends (`travelSpeed`), which the
-  client's `EntityInterpolator` computes identically for the remote it draws.
+  advance the head (`HitboxGait`). The gait follows the player's *stride*
+  (`strideSpeed`): the speed travelled between recorded states, nothing while in
+  the air, eased over 0.18 s as the drawn body's is. Read from the instant, it
+  stood a player's head volume up for 0.1–0.2 s each time they turned back at a
+  sprint, while the shooter saw them run on. The client's `EntityInterpolator`
+  asks the same function of the same states for the remote it draws.
   Shift+F3, in development builds only, draws every hittable player's volumes
   over the scene (`render/HitboxView.ts`) through the same `headCentre` and
   `bodyCapsuleTop` the server tests against. It is not in production because
@@ -804,8 +903,8 @@ trade kills.
   seconds later they respawn with full health and ammunition at the free
   spawn furthest from everyone else (`rooms/spawnPlacement.ts` `safestFirst`,
   `PROJECT.md` A-13). Every client, the victim's own included, draws the dead
-  character toppled with the rifle lowered (`character/deathPose.ts`); the
-  victim's camera stays where it was. `ServerPlayer.respawnAt` places them as a
+  character fallen (§4.8, *Death as drawn*); the victim's camera stays where
+  it was. `ServerPlayer.respawnAt` places them as a
   join does — standing on nothing, so the spawner lands them — and syncs the
   capsule's collider at once: the respawn comes after the tick's sync, and
   the controller solves from the collider, which would otherwise still lie at

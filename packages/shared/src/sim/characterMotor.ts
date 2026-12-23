@@ -114,7 +114,12 @@ export function capsuleCentre(
 export interface CharacterPhysics {
   /** Resizes the capsule's cylinder to `halfHeight`. The radius never changes. */
   setCapsuleHalfHeight(halfHeight: number): void;
-  /** Teleports the capsule so its centre is at `centre`. */
+  /**
+   * Teleports the capsule so its centre is at `centre`, the collider included.
+   * A crouch resizes and places it in the middle of a tick, and the solve that
+   * follows starts from the collider: one left behind hangs the crouched
+   * capsule above the floor, and the tick's downward push sinks it in.
+   */
   placeCapsule(centre: Readonly<Vec3>): void;
   /** Sweeps a sphere straight up. True if it hits anything other than this character. */
   sweepUpBlocked(origin: Readonly<Vec3>, radius: number, distance: number): boolean;

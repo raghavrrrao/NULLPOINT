@@ -20,10 +20,10 @@ developer, built for entertainment.
 > to 8 browsers join one server, each predicts its own movement and sees the
 > others move. No Firebase yet.
 >
-> **Phase 5 (Combat) started on 2026-12-21 and is in progress:**
-> server-decided shooting, health, death and respawn work between browsers and
-> await the developer's playtest and acceptance. See
-> [PROJECT_STATUS.md](PROJECT_STATUS.md).
+> **Phase 5 (Combat) was formally completed on 2026-12-23:** server-decided
+> shooting, health, death and respawn work between browsers. Next is Phase 6,
+> World Foundation and Asset Pipeline, which has not started. Known limitations
+> are in [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ---
 
@@ -70,8 +70,8 @@ name the others see, cleaned up by the server and at most 32 bytes. `F4` shows
 the netgraph (latency, bandwidth, prediction corrections). The client plays the
 map it loaded — `MAP01` unless `?map=` says otherwise — and refuses a server
 running another, so for a server started with `NULLPOINT_MAP=TRAINING` add
-`&map=TRAINING`. Players pass through each other, and there are no bots,
-targets or shooting over the network until Phase 5.
+`&map=TRAINING`. Players pass through each other. Bots and training targets are
+single-player only.
 
 Switching to another tab is safe: a hidden tab stays connected, and one the
 browser freezes or that loses its connection gets its own player back, where it
@@ -184,7 +184,6 @@ generated from a hand-authored pose library and retargeted onto its skeleton
 (`ASSET_CREDITS.md` §6). A procedural rig remains as the fallback if the asset
 fails to load.
 
-To use a different character, drop a GLB in `packages/client/public/models/`, set
-`VITE_CHARACTER_GLB` to its URL, add a bone map in
-`packages/client/src/character/humanoidRig.ts` if its skeleton is named
-differently, and record it in [ASSET_CREDITS.md](ASSET_CREDITS.md) first.
+To use a different character, record it in [ASSET_CREDITS.md](ASSET_CREDITS.md)
+first, then follow §6.1 there: a GLB, its URL in `VITE_CHARACTER_GLB`, and a file
+describing its skeleton.

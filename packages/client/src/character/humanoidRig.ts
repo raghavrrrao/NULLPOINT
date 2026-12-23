@@ -2,7 +2,17 @@ import * as THREE from "three";
 
 import { PLAYER_CONFIG, createLogger } from "@nullpoint/shared";
 
-import { AttachmentPoint, BoneName, type ArmMetrics, type HumanoidRig } from "./rig.ts";
+import {
+  AttachmentPoint,
+  BoneName,
+  turnedBone,
+  type ArmMetrics,
+  type ArmRig,
+  type Finger,
+  type FingerJoint,
+  type HumanoidRig,
+  type Posture,
+} from "./rig.ts";
 
 const log = createLogger("humanoid-rig");
 
@@ -10,9 +20,9 @@ const log = createLogger("humanoid-rig");
  * Adapts a rigged glTF skeleton to NULLPOINT's semantic rig.
  *
  * Gameplay code addresses bones by role — chest, right hand, weapon socket — and
- * never by the name a particular artist happened to use. This module is the only
- * place a real skeleton's bone names appear, so swapping in a different character
- * means adding a bone map here and nothing else.
+ * never by the name a particular artist happened to use. A real skeleton's bone
+ * names appear only in the file that describes it (`quaterniusSkeleton.ts`), so
+ * swapping in a different character means writing another and nothing else.
  *
  * The source asset is never modified: no bones are renamed and no nodes are
  * removed. Everything is resolved by lookup.
@@ -45,33 +55,18 @@ export type HumanoidBone = (typeof HumanoidBone)[keyof typeof HumanoidBone];
 /** Bone names in the source skeleton, keyed by the role each one plays. */
 export type HumanoidBoneMap = Readonly<Record<HumanoidBone, string>>;
 
-/**
- * Quaternius "Universal Base Characters" skeleton.
- *
- * An Unreal-style naming scheme. `spine_03` is the upper chest and is what the
- * weapon and aim pose hang from; `spine_01` is the lower spine, which the
- * locomotion lean uses.
- */
-export const QUATERNIUS_BONE_MAP: HumanoidBoneMap = {
-  root: "root",
-  pelvis: "pelvis",
-  spine: "spine_01",
-  chest: "spine_03",
-  neck: "neck_01",
-  head: "Head",
-  leftUpperArm: "upperarm_l",
-  leftForearm: "lowerarm_l",
-  leftHand: "hand_l",
-  rightUpperArm: "upperarm_r",
-  rightForearm: "lowerarm_r",
-  rightHand: "hand_r",
-  leftThigh: "thigh_l",
-  leftShin: "calf_l",
-  leftFoot: "foot_l",
-  rightThigh: "thigh_r",
-  rightShin: "calf_r",
-  rightFoot: "foot_r",
-};
+/** What a skeleton's arm has beyond the gameplay joints: how its hand closes round a grip. */
+export interface HumanoidArmMap {
+  readonly clavicle: string;
+  /** Joint names of each finger, knuckle first. */
+  readonly fingers: Readonly<Record<Finger, readonly string[]>>;
+  /** The axis every finger joint closes about, in its own space. */
+  readonly fingerAxis: readonly [number, number, number];
+  /** Middle of the palm's skin, in the hand bone's own space. */
+  readonly palm: readonly [number, number, number];
+  /** Which way the thumb side of the hand faces, in the hand bone's own space. */
+  readonly thumbSide: readonly [number, number, number];
+}
 
 /** How the semantic joints map onto the gameplay rig's bone slots. */
 const GAMEPLAY_SLOTS: Readonly<Record<BoneName, HumanoidBone>> = {
@@ -107,6 +102,8 @@ export interface HumanoidRigOptions {
   readonly restDirection: THREE.Vector3;
   /** Height the character is normalised to, metres. */
   readonly targetHeight?: number;
+  readonly arms: { readonly right: HumanoidArmMap; readonly left: HumanoidArmMap };
+  readonly posture: Posture;
 }
 
 export interface HumanoidRigResult {
@@ -142,8 +139,8 @@ export function buildHumanoidRig(
     else found.set(role, bone);
   }
 
-  // Only the joints gameplay actually drives are fatal. `root` and `neck` are
-  // mapped for completeness and future animation retargeting.
+  // Only the joints gameplay cannot do without are fatal. `root` is mapped for
+  // completeness; a missing `neck` only costs its share of the posture.
   const requiredSlots = Object.values(GAMEPLAY_SLOTS);
   const fatal = missing.filter((role) => requiredSlots.includes(role));
   if (fatal.length > 0) {
@@ -207,6 +204,19 @@ export function buildHumanoidRig(
   socketFrame.add(weaponSocket);
 
   const armMetrics = measureArm(bones[BoneName.ForearmR], bones[BoneName.HandR]);
+  const restDirection = options.restDirection.clone().normalize();
+  const arms = {
+    right: mapArm(gltfScene, options.arms.right, bones[BoneName.ArmR], restDirection),
+    left: mapArm(gltfScene, options.arms.left, bones[BoneName.ArmL], restDirection),
+  };
+
+  const neck = found.get(HumanoidBone.Neck);
+  const torso = {
+    chest: turnedBone(bones[BoneName.Chest]),
+    neck: neck === undefined ? null : turnedBone(neck),
+    head: turnedBone(bones[BoneName.Head]),
+    posture: options.posture,
+  };
 
   const attachments: Readonly<Record<AttachmentPoint, THREE.Object3D>> = {
     [AttachmentPoint.RightHand]: bones[BoneName.HandR],
@@ -221,7 +231,9 @@ export function buildHumanoidRig(
     weaponSocket,
     attachment: (point) => attachments[point],
     armMetrics,
-    restDirection: options.restDirection.clone().normalize(),
+    restDirection,
+    arms,
+    torso,
     dispose(): void {
       gltfScene.traverse((object) => {
         if (object instanceof THREE.Mesh) {
@@ -252,5 +264,38 @@ function measureArm(lower: THREE.Object3D, hand: THREE.Object3D): ArmMetrics {
   return {
     upperLength: lower.position.length(),
     lowerLength: hand.position.length(),
+  };
+}
+
+/** Resolves an arm beyond its gameplay joints. Whatever the skeleton lacks is left out. */
+function mapArm(
+  scene: THREE.Object3D,
+  map: HumanoidArmMap,
+  upper: THREE.Object3D,
+  restDirection: THREE.Vector3,
+): ArmRig {
+  // At rest, arms out or hanging, a forearm folds toward the character's front.
+  const world = upper.getWorldQuaternion(new THREE.Quaternion());
+  const hinge = restDirection.clone().applyQuaternion(world).cross(new THREE.Vector3(0, 0, -1)).normalize();
+
+  const fingers: FingerJoint[] = [];
+  for (const [finger, names] of Object.entries(map.fingers) as [Finger, readonly string[]][]) {
+    names.forEach((name, index) => {
+      const bone = scene.getObjectByName(name);
+      if (bone !== undefined) fingers.push({ bone, rest: bone.quaternion.clone(), finger, index });
+    });
+  }
+
+  // Along the fingers to −Z, toward the thumb to +Y.
+  const thumb = new THREE.Vector3(...map.thumbSide);
+  const back = restDirection.clone().negate();
+  const axes = new THREE.Matrix4().makeBasis(thumb.clone().cross(back), thumb, back);
+  return {
+    clavicle: scene.getObjectByName(map.clavicle) ?? null,
+    hinge: hinge.applyQuaternion(world.invert()),
+    palm: new THREE.Vector3(...map.palm),
+    toGrip: new THREE.Quaternion().setFromRotationMatrix(axes).invert(),
+    fingers,
+    fingerAxis: new THREE.Vector3(...map.fingerAxis),
   };
 }

@@ -15,6 +15,7 @@ import { loadCharacterAsset, type CharacterAsset } from "../character/CharacterA
 import { CombatBot } from "../entities/CombatBot.ts";
 import { PlayerCombatant, PLAYER_COMBAT_DEFAULTS } from "../entities/PlayerCombatant.ts";
 import { DamageableRegistry } from "../combat/DamageableRegistry.ts";
+import { FIRING_READY_SECONDS } from "../character/weaponPose.ts";
 import { WeaponSystem } from "../combat/WeaponSystem.ts";
 import { FpsMeter } from "../debug/FpsMeter.ts";
 import type { BodyLandmarks } from "../character/bodyLandmarks.ts";
@@ -26,6 +27,7 @@ import type { DeathOverlayElements } from "../ui/DeathOverlay.ts";
 import type { HealthHudElements } from "../ui/HealthHud.ts";
 import { PhysicsWorld } from "../physics/PhysicsWorld.ts";
 import { Renderer } from "../render/Renderer.ts";
+import { CharacterFade } from "../render/CharacterFade.ts";
 import { HitboxView } from "../render/HitboxView.ts";
 import { createSceneEnvironment, type SceneEnvironment } from "../render/SceneEnvironment.ts";
 import { ThirdPersonCamera } from "../render/ThirdPersonCamera.ts";
@@ -95,6 +97,7 @@ export class Game {
   private readonly bots: readonly CombatBot[];
   private readonly audio: AudioSystem;
   private readonly weapon: WeaponSystem;
+  private readonly characterFade: CharacterFade;
   private readonly combatHud: CombatHud;
   private readonly cameraWorldPosition = new THREE.Vector3();
   private readonly cameraWorldDirection = new THREE.Vector3();
@@ -168,6 +171,8 @@ export class Game {
     this.environment.scene.add(this.weapon.effectsGroup);
     // The arms are solved onto these, so the grip is correct by construction.
     this.player.setWeaponGrips(this.weapon.grips);
+    // Now that the rifle is in the character's hands: both fade together.
+    this.characterFade = new CharacterFade(this.player.object);
 
     // The player is damageable through the same contract as everything else, so
     // the bot's hitscan resolves against it by the identical path.
@@ -254,6 +259,7 @@ export class Game {
       combatant: this.combatant,
       bots: this.bots,
       characterSource: this.characterSource,
+      characterFade: this.characterFade,
       hitboxes: this.hitboxes,
     };
 
@@ -407,17 +413,19 @@ export class Game {
     // instead of permanently re-aiming the player.
     this.camera.setRecoil(this.weapon.recoil.pitch, this.weapon.recoil.yaw);
 
-    // Dead, the character topples as every other client draws it.
+    // Dead, the character falls and lies as every other client draws it, and
+    // the weapon pose below is out of play (`deathPose.ts`).
     const dead = this.net?.dead ?? this.combatant.isDead;
     this.player.render(alpha, dt, dead);
     // Applied after the animation mixer so the weapon pose wins on the bones it
     // touches, leaving legs and hips entirely to the locomotion clips.
-    // A reload, or death, lowers the rifle as a sprint does: the interim pose.
-    const lowered = dead || this.weapon.runtime.state === WeaponState.Reloading;
+    // A reload lowers the rifle as a sprint does: the interim pose.
+    const lowered = this.weapon.runtime.state === WeaponState.Reloading;
+    const firing = this.weapon.secondsSinceShot < FIRING_READY_SECONDS;
     this.player.applyWeaponPose(
       {
         aiming: this.intent.aim && !lowered,
-        sprinting: lowered || (this.intent.sprint && !this.intent.aim),
+        sprinting: lowered || (this.intent.sprint && !this.intent.aim && !firing),
         aimYaw: this.camera.viewYaw,
         aimPitch: this.camera.viewPitch,
         bodyYaw: this.player.state.yaw,
@@ -440,6 +448,7 @@ export class Game {
       this.player.pivotHeight(CAMERA_CONFIG.pivotHeight, CAMERA_CONFIG.crouchPivotHeight),
       dt,
     );
+    this.characterFade.apply(this.camera.characterOpacity);
     this.environment.update(p.x, p.z);
 
     this.renderer.render(this.environment.scene);

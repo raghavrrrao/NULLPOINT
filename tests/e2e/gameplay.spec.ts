@@ -442,7 +442,8 @@ test.describe("camera", () => {
 
     const minBoom = Math.min(...samples.map((s) => s.cameraBoom));
     expect(minBoom).toBeGreaterThan(CAMERA_CONFIG.distance * 0.9);
-    expect(Math.max(...samples.map((s) => s.cameraLift))).toBeLessThan(0.01);
+    expect(Math.max(...samples.map((s) => s.cameraOffAim))).toBeLessThan(0.001);
+    expect(Math.max(...samples.map((s) => s.cameraRise))).toBeLessThan(0.01);
   });
 
   test("keeps its distance while sprinting across open ground", async ({ page }) => {
@@ -477,17 +478,23 @@ test.describe("camera", () => {
     // the wall the sweep had just found. The wall's inner face is at z = 29.5.
     expect(cornered.cameraPosition[2]).toBeLessThan(29.5);
 
-    // Cornered, the boom lifts over the character instead of jamming into the
-    // back of their head at eye level.
-    expect(cornered.cameraLift).toBeGreaterThan(0.3);
-    expect(cornered.cameraPosition[1]).toBeGreaterThan(cornered.position.y + 1.62);
+    // Regression: it used to swing overhead here and look down with it, up to
+    // 69° away from the player's aim. The view must stay on the aim, with the
+    // camera at the character's shoulder rather than in the back of their head.
+    expect(cornered.cameraOffAim).toBeLessThan(0.001);
+    const beside = Math.hypot(
+      cornered.cameraPosition[0] - cornered.position.x,
+      cornered.cameraPosition[2] - cornered.position.z,
+    );
+    expect(beside, "clear of the character's head").toBeGreaterThan(0.5);
+    expect(cornered.characterOpacity, "and what is left of them in view is faded").toBeLessThan(0.5);
 
-    // Looking up while cornered points the unlifted boom into the floor behind
-    // the player; the lift must still clear the wall.
+    // Looking up while cornered points the boom into the floor behind the player.
     await applyMouseDelta(page, 0, pixelsFor(-0.88));
     await frames(page, 25);
     const lookingUp = await snapshot(page);
     expect(lookingUp.cameraPosition[2]).toBeLessThan(29.5);
+    expect(lookingUp.cameraOffAim).toBeLessThan(0.001);
   });
 
   test("pulls in rather than clipping through a wall", async ({ page }) => {

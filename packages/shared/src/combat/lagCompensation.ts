@@ -1,4 +1,5 @@
 import { MAX_REWIND_MS } from "../constants/combat.ts";
+import { PLAYER_CONFIG } from "../constants/player.ts";
 import { angleDelta, wrapAngle, type Vec3 } from "../math/index.ts";
 import { StateFlag } from "../protocol/constants.ts";
 import { HitboxGait, hitboxGait } from "./hitbox.ts";
@@ -23,6 +24,16 @@ import { HitboxGait, hitboxGait } from "./hitbox.ts";
  * a player can do moves them 4 m in one 50 ms snapshot interval.
  */
 export const TELEPORT_DISTANCE = 4;
+
+/**
+ * How long a body takes to follow a change of pace, s (`strideSpeed`). Measured
+ * on the drawn character, whose speed and clips are eased: 0.15 to 0.22 all fit,
+ * at 60 frames a second and at 10.
+ */
+export const STRIDE_SMOOTHING_SECONDS = 0.18;
+
+/** How many recorded steps a stride looks back over: half a second, past which nothing is left of a pace. */
+const STRIDE_STEPS = 10;
 
 /** What a rewind needs of a player's recorded state. */
 export interface RewindableState {
@@ -95,10 +106,10 @@ export function sampleHistory(
   const last = history[count - 1];
   if (first === undefined || last === undefined) return false;
 
-  // Held before the first entry or after the last: moving at the speed of the
-  // pair at that end, as the client's interpolator reports it.
-  if (timeMs <= first.timeMs) return writeState(first.states.get(playerId), edgeSpeed(first, history[1], playerId), out);
-  if (timeMs >= last.timeMs) return writeState(last.states.get(playerId), edgeSpeed(history[count - 2], last, playerId), out);
+  const stride = strideSpeed(history, (entry) => entry.states.get(playerId), timeMs);
+  // Held before the first entry or after the last.
+  if (timeMs <= first.timeMs) return writeState(first.states.get(playerId), stride, out);
+  if (timeMs >= last.timeMs) return writeState(last.states.get(playerId), stride, out);
 
   // The newest pair straddling `timeMs`, searched from the newest end as the
   // client's interpolator does.
@@ -106,16 +117,16 @@ export function sampleHistory(
   while (index > 0 && (history[index]?.timeMs ?? Number.NEGATIVE_INFINITY) > timeMs) index -= 1;
   const from = history[index];
   const to = history[index + 1];
-  if (from === undefined || to === undefined) return writeState(last.states.get(playerId), 0, out);
+  if (from === undefined || to === undefined) return writeState(last.states.get(playerId), stride, out);
   const a = from.states.get(playerId);
   const b = to.states.get(playerId);
 
   // Joined or left between the two: only one side knows them.
-  if (a === undefined || b === undefined) return writeState(a ?? b, 0, out);
+  if (a === undefined || b === undefined) return writeState(a ?? b, stride, out);
   if (a.health <= 0 || b.health <= 0) return false;
 
   const t = blendFactor(from.timeMs, to.timeMs, timeMs);
-  if (isTeleport(a.position, b.position)) return writeState(t < 1 ? a : b, 0, out);
+  if (isTeleport(a.position, b.position)) return writeState(t < 1 ? a : b, stride, out);
 
   out.feet.x = a.position.x + (b.position.x - a.position.x) * t;
   out.feet.y = a.position.y + (b.position.y - a.position.y) * t;
@@ -125,38 +136,75 @@ export function sampleHistory(
   // Flags are discrete: whichever state is nearer in time, as the client draws.
   const flags = (t < 0.5 ? a : b).stateFlags;
   out.crouched = (flags & StateFlag.Crouched) !== 0;
-  // The gait from the distance actually travelled between the two, as the
-  // client's animation picks it: a player sprinting into a wall keeps a
-  // sprint's velocity, but stands, and is drawn standing.
-  out.gait = hitboxGait(travelSpeed(a.position, b.position, to.timeMs - from.timeMs), flags);
+  out.gait = strideGait(stride, flags);
   return true;
+}
+
+/** What a stride is read from: one recorded moment of a player. */
+type StrideState = Pick<RewindableState, "position" | "stateFlags">;
+
+/**
+ * How fast a player is seen striding at `timeMs`, m/s, which decides how far
+ * their upper body leans (`HitboxGait`).
+ *
+ * The distance actually travelled between recorded states, not the commanded
+ * velocity: a player sprinting into a wall keeps a sprint's velocity, but
+ * stands. In the air nobody strides. And eased, because the body on the
+ * shooter's screen is: someone who turns back at a sprint passes through a
+ * standstill in no time, and is never seen to stand up. Taken from the instant,
+ * the head's volume was up to 23 cm from the drawn head for 0.1 to 0.2 s after
+ * every start, stop, turn and landing at a sprint.
+ *
+ * The server's rewind and the client's interpolator both ask here, of the same
+ * states.
+ *
+ * @param stateOf The player's state in an entry; `undefined` if they are not in it.
+ */
+export function strideSpeed<Entry extends { readonly timeMs: number }>(
+  entries: readonly Entry[],
+  stateOf: (entry: Entry) => StrideState | undefined,
+  timeMs: number,
+): number {
+  let newest = entries.length - 1;
+  while (newest > 1 && (entries[newest - 1]?.timeMs ?? Number.NEGATIVE_INFINITY) >= timeMs) newest -= 1;
+
+  let stride: number | null = null;
+  for (let i = Math.max(1, newest - STRIDE_STEPS + 1); i <= newest; i++) {
+    const from = entries[i - 1];
+    const to = entries[i];
+    if (from === undefined || to === undefined) continue;
+    const a = stateOf(from);
+    const b = stateOf(to);
+    if (a === undefined || b === undefined) continue;
+    const striding = (a.stateFlags & b.stateFlags & StateFlag.Grounded) !== 0;
+    const pace = striding ? Math.min(travelSpeed(a.position, b.position, to.timeMs - from.timeMs), PLAYER_CONFIG.sprintSpeed) : 0;
+    const seconds = Math.max(0, (i === newest ? timeMs : to.timeMs) - from.timeMs) / 1000;
+    stride = stride === null ? pace : pace + (stride - pace) * Math.exp(-seconds / STRIDE_SMOOTHING_SECONDS);
+  }
+  return stride ?? 0;
+}
+
+/** The gait of a stride. Being in the air is in the stride already, and fades with it. */
+export function strideGait(stride: number, stateFlags: number): HitboxGait {
+  return hitboxGait(stride, stateFlags | StateFlag.Grounded);
 }
 
 /**
  * Horizontal speed actually travelled from one recorded position to the next,
- * m/s: 0 across a teleport, or with no time between them. The client's
- * interpolator reports the same for the pair it draws between.
+ * m/s: 0 across a teleport, or with no time between them.
  */
 export function travelSpeed(from: Readonly<Vec3>, to: Readonly<Vec3>, spanMs: number): number {
   if (spanMs <= 0 || isTeleport(from, to)) return 0;
   return Math.hypot(to.x - from.x, to.z - from.z) / (spanMs / 1000);
 }
 
-/** The travel speed of playerId over a pair of entries, or 0 if either lacks them. */
-function edgeSpeed(from: TimedStates | undefined, to: TimedStates | undefined, playerId: number): number {
-  const a = from?.states.get(playerId);
-  const b = to?.states.get(playerId);
-  if (from === undefined || to === undefined || a === undefined || b === undefined) return 0;
-  return travelSpeed(a.position, b.position, to.timeMs - from.timeMs);
-}
-
-function writeState(state: RewindableState | undefined, speed: number, out: RewoundPlayer): boolean {
+function writeState(state: RewindableState | undefined, stride: number, out: RewoundPlayer): boolean {
   if (state === undefined || state.health <= 0) return false;
   out.feet.x = state.position.x;
   out.feet.y = state.position.y;
   out.feet.z = state.position.z;
   out.yaw = state.yaw;
   out.crouched = (state.stateFlags & StateFlag.Crouched) !== 0;
-  out.gait = hitboxGait(speed, state.stateFlags);
+  out.gait = strideGait(stride, state.stateFlags);
   return true;
 }
