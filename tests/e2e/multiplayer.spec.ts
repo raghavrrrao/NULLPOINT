@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { MAX_PLAYERS_PER_ROOM } from "../../packages/shared/src/index.ts";
 import { NetConditioner } from "../fixtures/netConditioner.ts";
@@ -312,6 +312,81 @@ test("a player who leaves disappears from everyone else", async ({ browser }) =>
   const after = await untilNet(alpha.page, "bravo gone", (_, net) => remoteNamed(net, "bravo") === undefined);
   expect(after.net.players.map((player) => player.name)).toEqual(["alpha"]);
   expect(live.players).toBe(1);
+  expect(unexpectedErrors(alpha)).toEqual([]);
+});
+
+interface TextureTraffic {
+  freed: number;
+  imagesUploaded: number;
+}
+
+/** Counts, from now on, the textures the page frees and the images it uploads. */
+async function watchTextures(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const traffic: TextureTraffic = { freed: 0, imagesUploaded: 0 };
+    Object.defineProperty(window, "__TEXTURES__", { value: traffic });
+    const gl = WebGL2RenderingContext.prototype;
+    const wrap = (name: "deleteTexture" | "texImage2D" | "texSubImage2D", count: (args: unknown[]) => void): void => {
+      const original = gl[name] as (...args: unknown[]) => void;
+      Object.defineProperty(gl, name, {
+        value(this: WebGL2RenderingContext, ...args: unknown[]): void {
+          count(args);
+          original.apply(this, args);
+        },
+      });
+    };
+    const upload = (args: unknown[]): void => {
+      if (args.some((arg) => arg instanceof ImageBitmap || arg instanceof HTMLImageElement)) traffic.imagesUploaded += 1;
+    };
+    wrap("deleteTexture", () => (traffic.freed += 1));
+    wrap("texImage2D", upload);
+    wrap("texSubImage2D", upload);
+  });
+}
+
+async function textureTraffic(page: Page): Promise<TextureTraffic> {
+  return page.evaluate(() => ({ ...(window as unknown as { __TEXTURES__: TextureTraffic }).__TEXTURES__ }));
+}
+
+test("players share one set of character textures, and leave nothing behind", async ({ browser }) => {
+  const live = await start();
+  const alpha = await join("alpha", live.url, browser);
+  await frames(alpha.page, 10);
+  const alone = (await netState(alpha.page)).state;
+
+  const others = ["bravo", "charlie", "delta"];
+  for (const name of others) headless.push(await HeadlessPlayer.join(name, live.url));
+  await untilNet(alpha.page, "all three drawn", (_, net) =>
+    others.every((name) => {
+      const remote = remoteNamed(net, name);
+      return remote?.visible === true && remote.hasModel;
+    }),
+  );
+  await frames(alpha.page, 10);
+  const together = (await netState(alpha.page)).state;
+
+  // A player's own: the name tag and the skeleton's matrices. Not another
+  // copy of the model's seven images.
+  expect(together.textures - alone.textures, "textures three more players bring").toBeLessThanOrEqual(2 * others.length);
+
+  // One leaves while two stay. Freeing a texture still in use would not show:
+  // three.js would quietly upload it again. So the uploads are watched.
+  await watchTextures(alpha.page);
+  headless.shift()?.leave();
+  await untilNet(alpha.page, "one gone", (_, net) => net.remotes.length === 2);
+  await frames(alpha.page, 10);
+  const { freed, imagesUploaded } = await textureTraffic(alpha.page);
+  expect(freed, "textures freed with the one who left").toBeLessThanOrEqual(2);
+  expect(imagesUploaded, "images uploaded again for those who stayed").toBe(0);
+
+  for (const player of headless.splice(0)) player.leave();
+  await untilNet(alpha.page, "alone again", (_, net) => net.remotes.length === 0);
+  await frames(alpha.page, 10);
+  const after = (await netState(alpha.page)).state;
+  expect(after.textures, "textures held once they have left").toBeLessThanOrEqual(alone.textures);
+  expect(after.geometries, "geometries held once they have left").toBeLessThanOrEqual(alone.geometries);
+  // And what is left still draws the one who stayed.
+  expect(after.characterSource).toBe("GLB");
   expect(unexpectedErrors(alpha)).toEqual([]);
 });
 

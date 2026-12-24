@@ -21,9 +21,11 @@ developer, built for entertainment.
 > others move. No Firebase yet.
 >
 > **Phase 5 (Combat) was formally completed on 2026-12-23:** server-decided
-> shooting, health, death and respawn work between browsers. Next is Phase 6,
-> World Foundation and Asset Pipeline, which has not started. Known limitations
+> shooting, health, death and respawn work between browsers. Known limitations
 > are in [PROJECT_STATUS.md](PROJECT_STATUS.md).
+>
+> **Phase 6 (World Foundation and Asset Pipeline) started on 2026-12-23.** Its
+> first milestone, movement fixes and a performance baseline, is in progress.
 
 ---
 
@@ -94,6 +96,11 @@ space with low, medium and full-height cover, two flanking routes, an elevated
 deck reached by stairs on the east and a ramp on the west, and one long
 sightline (~25 m) down the open centre lane. Four spawn points.
 
+`IRON_VEIL` — *Iron Veil*, an industrial complex, in progress. So far a loading
+yard and its warehouse, 36 × 28 m, six spawn points. Load it with
+`?map=IRON_VEIL`; in multiplayer, start the server with `NULLPOINT_MAP=IRON_VEIL`
+and add `&map=IRON_VEIL`.
+
 `TRAINING` — the Phase 1 grey-box test bed and the Phase 2 firing range, kept
 because the regression suites are written against its exact geometry. Load it
 with `?map=TRAINING`.
@@ -125,7 +132,7 @@ packages/shared    Protocol, simulation, math, constants — imported by both si
 packages/client    Browser: Three.js rendering, input, prediction
 packages/server    Node.js: authoritative Rapier simulation, WebSocket transport
 assets/            Source art (committed) and built runtime assets (ignored)
-tools/             Asset pipeline
+tools/             Asset pipeline, Blender runner, benchmark
 tests/             unit · integration · soak · e2e
 docs/adr/          Architecture Decision Records
 ```
@@ -157,6 +164,12 @@ npm run dev          # http://localhost:5173
 | `npm run test:integration` | Real server and real sockets, on an injected clock |
 | `npm run test:soak` | 60 s real-time tick-rate measurement (not part of the regular suites) |
 | `npm run test:e2e` | Playwright end-to-end tests |
+| `npm run assets` | Checks and builds the 3D models, and halves the character's large textures. Run by `dev`, `build` and `benchmark` themselves; needs no Blender. `-- --check` only checks |
+| `npm run blender -- <script.py>` | Runs a Blender 5.2 script without its window (`NULLPOINT_BLENDER` says where Blender is) |
+| `npm run benchmark` | Performance on this machine's real browser and GPU ([BENCHMARK.md](BENCHMARK.md)). `-- --map IRON_VEIL` for that map |
+| `npm run benchmark:textures` | What the character's textures take on an NVIDIA card ([report](docs/texture-compression.md)) |
+| `npm run benchmark:ktx2` | The KTX2 trial: `-- png`, `encode`, `sizes`, `load` or `quality`, with case letters. Needs KTX-Software 4.4.2 |
+| `npm run benchmark:pose` | What posing the characters costs, by part and number of players ([report](docs/pose-performance.md)) |
 | `npm run dev:server` | Authoritative game server on port 8080 |
 
 Playwright needs its browser once: `npx playwright install chromium`.

@@ -1,8 +1,13 @@
 # PROJECT_STATUS.md — NULLPOINT
 
-**Last updated:** 2026-12-23
-**Current phase:** none in progress. Next is Phase 6 — World Foundation and Asset
-Pipeline ⛔: its plan is agreed, and it starts only when the developer says so.
+**Last updated:** 2026-12-24
+**Current phase:** Phase 6 — World Foundation and Asset Pipeline 🔄, started 2026-12-23.
+Milestone 1 of 6 is **complete**, accepted by the developer on 2026-12-23. MAP01's slit is closed as
+well. **Milestone 2 has started**: the character textures are shared and Blender is set up. The
+[world and asset plan](docs/world-and-asset-plan.md) is built as far as a test
+crate and accepted. The character's textures are halved ([measurements](docs/texture-compression.md)) and accepted. The 8-player GTX 1650 benchmark is approved as the hardware baseline ([BENCHMARK.md](BENCHMARK.md) §4.0). Character posing is
+57 % cheaper with every bone where it was ([results](docs/pose-performance.md), accepted 2026-12-24). **IRON VEIL has begun**: the
+first slice, a loading yard and its warehouse, is playable with `?map=IRON_VEIL` and waits for the developer's review.
 **Previous phase:** Phase 5 — Combat ✅ **formally complete** (2026-12-23). The developer
 accepted it after two two-browser playtests. Its known limitations are listed at the end
 of its section.
@@ -42,7 +47,7 @@ of its section.
 | 3 | Server Core & Transport — Sessions A, B, C, D | ✅ Complete |
 | 4 | Networked Movement — **first playable multiplayer** | ✅ Complete — accepted by the developer 2026-12-21 |
 | 5 | Combat | ✅ Complete — accepted by the developer 2026-12-23 |
-| 6 | World Foundation & Asset Pipeline — first map IRON VEIL | ⛔ Not started — plan agreed 2026-12-23 |
+| 6 | World Foundation & Asset Pipeline — first map IRON VEIL | 🔄 In progress — Milestone 2 of 6 |
 | — | Match Flow (was Phase 6) | ⛔ To be scheduled |
 | 7 | Firebase Identity & Persistence | ⛔ Not started |
 | 8 | Assets & Content | ⛔ Not started |
@@ -1589,7 +1594,8 @@ frame is 28* after the server was believed to have been restarted.
   with no departures, such as the reconnect test's (0 and 0).
 - **MAP01 floor seams** still catch the capsule for a tick now and then (a
   momentary drop in measured speed) — a pre-existing hitch, unchanged here and
-  now identical on client and server.
+  now identical on client and server. *(Corrected and fixed 2026-12-23: it was
+  not the seams. See Phase 6, Milestone 1.)*
 
 **Playtest fixes — limitations**
 
@@ -2264,6 +2270,9 @@ it to that (`smoke.spec.ts`, `multiplayer-combat.spec.ts`).
 
 #### Found, not fixed: movement
 
+*The first two were fixed in Phase 6, Milestone 1, which also corrects the cause given here
+for the second.*
+
 These are in the movement code that the client and the server share, not in what the
 playtest reported, so they wait for the developer's word:
 
@@ -2441,7 +2450,7 @@ A sprint is about 1.6 times worse. Two remedies:
 Accepted with the phase. Nothing here is fixed.
 
 - **Movement** (*Found, not fixed*, above): a jump beside a wall can stop short, and a run
-  can stop dead for about half a second. Both are to be fixed first in Phase 6. MAP01's
+  can stop dead for about half a second. *(Both fixed in Phase 6, Milestone 1.)* MAP01's
   deck can only be reached by jumping its railings, and MAP01 stays as it is.
 - **Blood and the tracer's end trail a moving victim**, by 0.1 to 2.7 m at a run,
   depending on the screen and the latency; more at a sprint (*Why blood trails a moving
@@ -2490,10 +2499,9 @@ right and stays as it is.
 
 ---
 
-## Phase 6 — World Foundation and Asset Pipeline ⛔ *(plan agreed 2026-12-23; not started)*
+## Phase 6 — World Foundation and Asset Pipeline 🔄 *(started 2026-12-23)*
 
-Phase 5 is closed. This starts when the developer has reviewed its next steps and says so.
-Nothing in it has been built.
+Milestone 1 is complete and Milestone 2 built. The first slice of IRON VEIL is built and waits for review.
 
 ### What there is to build on
 
@@ -2510,29 +2518,453 @@ Nothing in it has been built.
 
 1. **This work is Phase 6.** Match Flow comes later, at a time to be decided. No other
    phase changes its number or scope.
-2. **IRON VEIL is a new map. MAP01 stays unchanged**, for tests and regression.
+2. **IRON VEIL is a new map. MAP01 stays unchanged**, for tests and regression. *One exception,
+   approved the same day: its two route walls stand 10 cm further out (below).*
 3. **The two movement defects are fixed first** (jumps cut short beside cover, runs that
    stop dead), as one focused movement task and nothing else.
 4. **glTF-Transform is approved**, for development only. **`toktx` is not yet:** first its
    installation is documented and the texture memory it saves is measured.
 5. **Starting design target:** industrial, about 70 × 55 m, subject to the grey-box
    playtest and to measured performance.
-
-Phase 5 has since been closed. Nothing here starts before the developer says so.
+6. **Milestone 1 is accepted, and every performance budget stays as it is.** The two that
+   MAP01 already strains are risks for Milestone 2, below.
+7. **Milestone 2 puts first** Blender setup, Claude Code integration, the asset pipeline, the
+   GLB/glTF workflow, the environment architecture and performance-conscious assets. **IRON VEIL
+   is not built until the architecture and the pipeline have been reviewed and approved.**
 
 ### Milestones
 
-Each ends with your review, and the next waits for it.
+The developer's six, set when the phase started (2026-12-23). They replace the M0–M6
+of the plan; the work is the same. Each ends with the developer's review, and the next
+waits for it.
 
-| | Milestone | Depends on | Done when |
-| - | --------- | ---------- | --------- |
-| **M0** | **Baseline.** The two movement fixes, test-first. A repeatable benchmark: fixed camera path, 8 players, frame times and draw calls. | The developer's go-ahead | Both defects have a failing test that now passes, and prediction parity still holds. The benchmark has been run on your GTX 1650, and the budgets below are confirmed or changed by it |
-| **M1** | **World foundation.** Shared data stays as it is; the client gets a list of placed models per map (`MapDressing`), instanced. An F3 collision view. MAP01 and TRAINING look and play as before. | M0 | Every existing test passes unchanged; a test proves that no visual model can create a collider |
-| **M2** | **Asset pipeline.** First the `toktx` report: how it is installed, and measured texture memory with and without it, for the developer to decide. Then source → validate → optimise → GLB/KTX2. Refuses a wrong scale or axis, anything over budget, and anything without a line in `ASSET_CREDITS.md`. | M1 | The same input gives the same output twice; each refusal has a test; the character goes through it and looks the same |
-| **M3** | **IRON VEIL in grey boxes.** Layout, cover, routes, 8 or more spawns. Collision only. | M1 | Two-browser playtest accepted; every spawn is clear; every place meant to be reached is reached by a test walking there; prediction parity holds on it |
-| **M4** | **One finished corner,** about 15 × 15 m, with the modular kit's first pieces, the materials and the lighting. | M2, M3 | You accept the look, and the budgets hold there on your laptop |
-| **M5** | **The kit and the whole map.** | M4 | The checks below, everywhere on the map |
-| **M6** | **Closure.** Full regression, playtest, documents. | M5 | You accept it. Only then is DEADLINE planned, then DUSTFALL, on the same kit rules |
+| | Milestone | Done when |
+| - | --------- | --------- |
+| **1** | **Movement hardening and performance baseline** (was M0). The two movement fixes, test-first. A repeatable benchmark on MAP01, for one player and several. | Both defects have a failing test that now passes, and prediction parity still holds. The benchmark has been run on the developer's GTX 1650, and the budgets below are confirmed or changed by it |
+| **2** | **World architecture and asset pipeline** (was M1 and M2). Shared data stays as it is; the client gets a list of placed models per map (`MapDressing`), instanced. The `toktx` report first: how it is installed, and measured texture memory with and without it, for the developer to decide. Then source → validate → optimise → runtime. | MAP01 and TRAINING look and play as before, every existing test passes unchanged, and a test proves that no visual model can create a collider. The same input gives the same output twice; each refusal (wrong scale or axis, over budget, uncredited) has a test |
+| **3** | **Blender integration and GLB/glTF workflow** (from M2). | The character goes through the pipeline and looks the same |
+| **4** | **Environment collision and rendering standards** (from M1 and M4). An F3 collision view; the materials and lighting of *Standards*, below. | The 5 cm rule of *Acceptance*, below, is a test |
+| **5** | **IRON VEIL in grey boxes** (was M3). Layout, cover, routes, 8 or more spawns. Collision only. | Two-browser playtest accepted; every spawn is clear; every place meant to be reached is reached by a test walking there; prediction parity holds on it |
+| **6** | **Progressive environment development and optimisation** (was M4 to M6). One finished corner of about 15 × 15 m first, then the kit and the whole map, then closure. | The developer accepts the look of the corner, and the budgets hold there on their laptop; then the checks below everywhere on the map; then full regression, playtest, documents. Only then is DEADLINE planned, then DUSTFALL, on the same kit rules |
+
+*Since the developer's priorities of 2026-12-23, Milestone 2 also takes in the Blender setup and
+the GLB/glTF workflow that the table lists under 3. What 3 keeps is its test: the character
+goes through the pipeline and looks the same.*
+
+### Milestone 1 — movement hardening and performance baseline ✅ *(accepted 2026-12-23)*
+
+Branch `feat/phase6-world-foundation`, from `e461665`. Not committed.
+
+#### The two movement defects ✅ fixed
+
+Both were in the movement code the client and the server share, and so were both fixes.
+No movement constant changed, and neither did the protocol.
+
+**A jump beside a wall or cover was cut short.** `commitMovementResult` ends a jump when
+Rapier returns less rise than was asked for, which is meant for ceilings. Sliding up a
+wall, Rapier returns up to 0.46 mm less, and any shortfall over 0.01 mm counted. Now it
+takes 1 mm (`CEILING_TOLERANCE`). A real ceiling still ends the jump at once.
+
+**A run stopped dead.** Phase 5 blamed the 33 mm a tick that holds a player to the ground,
+against the controller's 20 mm skin; older text blamed seams between floor boxes. Neither
+was the cause: MAP01's floor is a single box, and a push of 2 mm still caught. A capsule at
+rest sits exactly its skin above the floor, and there the contact normals Rapier computes
+for a slightly downward move are unreliable. The capsule slid a few millimetres into the
+floor each tick, and when a bad normal looked steeper than the 50° climb limit the floor
+was taken for a wall and the whole move discarded. Most stops lasted a single tick, as a
+hitch nobody had counted; the long ones were what players noticed.
+
+A walking tick is now solved from 20 mm above where the capsule rests, with a 10 mm press,
+and Rapier's own ground snap sets it down again (`moveOverGround` in
+`shared/src/sim/characterMotor.ts`; `ARCHITECTURE.md` §4.5).
+
+| Measured on the server's character | Before | After |
+| - | - | - |
+| Full-height jumps against 1 m cover, a wall, a corner (24 each, standing jump) | 16, 1, 0 | 24, 24, 24 |
+| Stopped ticks with the way clear, 24 min on a 48 m floor | 1,699 | 0 |
+| The same on MAP01 | 1,348 | 1 |
+| Longest stop on MAP01, in another 20 min | 100 ticks | 2 ticks |
+| Lowest the capsule sank, 48 m floor / MAP01 | 28 mm / 13 mm under the floor | 20 mm above / 1 mm under |
+| Jump in the open: height, time in the air | 1.267 m, 38 ticks | 1.267 m, 38 ticks |
+| Run and sprint off MAP01's deck: ticks in the air | 24, 21 | 24, 21 |
+| Ground lost for a moment, 5,680 short runs from the same starts on MAP01 | 13 | 10 |
+| Cost of one player's tick, mean | 26 µs | 21 µs |
+
+What a player may notice:
+
+- **A run covers its full distance.** It used to lose about 2 % to hitches on level
+  ground, and more on the ramp: 1.25 s of running up it from the same start covers 5.85 m, not 5.08 m. Top speeds are unchanged.
+- **The step limit is consistent.** It used to depend on the stride: 0.45 m was climbed on 31
+  of 40 approaches and 0.49 m on 5. Now everything up to 0.46 m always is, and 0.49 m never.
+  MAP01 has nothing between 0.3 m and 1 m to climb.
+
+Tests, written first and seen to fail: `tests/integration/characterMovement.test.ts`, 23
+cases, 15 of which failed on the old code. Running and sprinting on an open floor and on
+MAP01, the floor's exact centre, jumps in four places and four ways, a real ceiling, walls
+and corners, MAP01's ramp and stairs both ways, and the step limit. Every case drives the
+server's character and the client's prediction together and requires the same state to the
+bit on every tick. Five deliberate faults, one for each part of the fix, are all caught.
+
+One existing test changed: `resume.test.ts` "keeps a dropped player…" had its resumed
+player run on toward a cover box, with 1.06 m left where the test asks for more than 1 m.
+Without the hitches the player gets 8 cm further first, and 0.98 m is left. It now runs back the
+way it came. The 1 m is unchanged.
+
+**What is left:**
+
+- On MAP01, a sprint scraping along the ramp's or the stairs' side can still lose a tick
+  or two.
+- A walk pressed into the ramp's side can still ride up it 10 to 15 cm and drop off, as before.
+- **A slit in MAP01 jams players, before the fix and after it.** Between the side of the east
+  stairs (x = 15.5) and the north end of the route wall (x = 16.2) there is 0.70 m, and the
+  capsule needs 0.72 m with its skin. Of 64 walks into it from either end 52 jammed, 51
+  before. Nobody goes through a wall, the camera stays at least 0.26 m from every
+  surface, and backing away with jumps freed all 32 tried within 0.8 s. But 4 of 32 who only
+  held back were still held after 5 s (2 before). `tests/integration/map01Slit.test.ts` holds
+  all of this. **Corrected since**: next section.
+- The deck can still only be reached by jumping its railings.
+
+#### The slit in MAP01 ✅ closed: both route walls 10 cm further out
+
+The developer approved shortening both route walls by 2.4 m, provided that it opened no unintended
+sightlines, took away no important cover and did not hurt the balance. **It does not meet that.**
+It was tried in copies of the repository, beside another way: both walls at full length, moved
+10 cm outward, with the blocks on top of them. **The developer chose the second, and it is in MAP01
+now.** One constant holds it, `ROUTE_WALL_OUTSET` in `shared/src/map/map01.ts`; zero gives the
+original map back. Nothing else moved: the other 35 boxes, the spawns and the walls' length are as they were.
+
+| | Before | 2.4 m shorter | **10 cm outward (now)** |
+| - | - | - | - |
+| Gap beside the stairs / the ramp (a player needs 0.72 m) | 0.70 / 0.70 m | 1.18 / 1.27 m | 0.80 / 0.80 m |
+| Walks jammed, east / west, of 48 each | 37 / 7 | 0 / 0 | 0 / 0 |
+| Integration tests, the slit's two included | 259 of 261 | 261 of 261 | 261 of 261 |
+| Pairs of places that see each other, of 538,841 before | | 24,046 new, none lost (+4.5 %) | 1,646 new, 520 lost (+0.2 %) |
+| Share of the map that sees the most sheltered part of the east route (18, −1) | 18 % | **51 %** | 17 % |
+| Places that see the spawn in each route | 214 | 243 | 212 |
+| Spawns that see each other | none | none | none |
+
+- Shortened, the walls let the arena and the deck fire into both side routes, and the longest new
+  line is 50 m (the map's longest is 52 m). The routes are meant to be the longer, safer way
+  round. They also gain an open way into the arena at their north end.
+- Any shortening does most of this: ending the walls at z = 0 adds 3.7 %.
+- Moved outward, the largest change anywhere is 5 points (40 % to 45 %), right at the entry end of the
+  walls. Repeated on the real map with the grid shifted by half a metre: +0.4 % new, 0.2 % lost, and no spawn
+  seen from more than one place more.
+- Sight was tested on a 1 m grid of standing places, from 1.62 m to head and chest. It is geometry,
+  not a playtest: the balance is the developer's to judge in play.
+- Tests: the slit's two known failures pass and are ordinary tests now, with a new one for the width of
+  both passages. The two camera tests that walk along this wall moved 10 cm with it, so that
+  they still press against it.
+
+#### Performance baseline ✅ measured on the GTX 1650, 2026-12-23
+
+`npm run benchmark`. The procedure and the results are in [BENCHMARK.md](BENCHMARK.md).
+The developer's run on the GTX 1650: 60 FPS at 1080p with 1, 2, 4 and 8 players, the display's
+limit. With 8, the GPU took 1.8 ms a frame and the page's own code 5.5 ms. An earlier run on the
+laptop's Intel Iris Xe (48.6 to 39.9 FPS) is kept apart.
+
+Against the budgets below: GPU time and triangles have ample room. **The page's own code (p95
+7.6 ms against 6) and draw calls (261 at most, against 300) are nearly spent before any
+environment exists**, and the character textures take 860 MiB with 8 players against 150 MB,
+because each player loads their own copy. MAP01 is a plain scene and nobody was shooting, so
+this is not a forecast. **Decided at the review: the budgets stay as they are.**
+
+#### Regression
+
+- Typecheck clean. Unit 499/499. Integration 259/259, and two more known to fail, marked
+  `todo`: the slit, above. Build passes, with no benchmark code and no development hooks in its
+  JavaScript.
+- **Full browser suite, one worker, on the finished code: 163 of 163, 35.4 min.** The run
+  before it had 158 of 162. Each of its four failures was run five times on this code and on
+  `e461665`, explained, and the test corrected: the camera test with the developer's approval, the
+  other three for their review. The game's code is the same in both runs.
+
+| Test | Before its correction: now / `e461665` | Since |
+| ---- | -------------------------------------- | ----- |
+| map01 "keeps its distance with a wall at the right shoulder" | 0 of 5 / 5 of 5 | **10 of 10** |
+| map01 "the east stairs can be walked and sprinted up" | 3 of 5 / 4 of 5 | **10 of 10**, 17 to 29 s |
+| map01 "targets can be engaged at short and long range" | 5 of 5 / 5 of 5 | **10 of 10** |
+| camera-look "rotates continuously while walking, sprinting…" | 5 of 5 / 5 of 5 | Now two tests, **10 of 10** each, 16 to 22 s |
+
+- **The camera test** walks 60 *frames* north beside the east route wall. On the software
+  renderer that is up to 300 ticks, so it ran on into the slit, where the camera has always been
+  cramped; before the fix the player usually stuck at the slit's mouth, and the test never saw
+  it. It now judges the camera's distance on the stretch before the slit. The camera must still
+  be more than 3 m back, and the player must now have walked more than 3 m, not 2. For the whole
+  walk, slit included, the camera must stay clear of every surface. No camera or collision
+  setting changed.
+- **The stairs test** spent about 40 s of its 45 s limit drawing some 350 frames at about
+  0.1 s each. The player is on the deck by frame 32 walking and 20 sprinting; the other
+  200 or so were spent pushing against the railing. It now stops on reaching the deck. The height
+  asked for, the 130 frames allowed and the time limit are the same.
+- **The targets test** aims at the far target past one that slides across the lane, which
+  covers it 10 % of the time on either version (640 frames each). It failed when it looked
+  at that moment. It now allows up to 90 frames for the mover to pass; the target aimed at must
+  still be the far one.
+- **The rotation test** took 32 to 39 s of its 45 s limit alone, and ran past it once in the full
+  run. It is split in two, running and sprinting, then crouched and airborne. Every check is
+  kept; only an idle wait of 20 frames went.
+- **`resume.test.ts`:** the resumed player still has to get more than 1 m away. Before the
+  fix they had 1.06 m to a cover box, now 0.98 m; walking back they cover 2.40 m. In both
+  cases the box stops them at the same place.
+
+### Milestone 2 — world architecture and asset pipeline 🔄 *(started 2026-12-23)*
+
+#### One set of character textures ✅
+
+Every player used to load the model again, with seven images of their own. `CharacterLibrary` now
+loads it once and makes each character from it: shared geometry and textures, but bones and
+materials of their own, since each is posed alone and only the local player fades (`ARCHITECTURE.md` §4.6).
+
+| With 8 players | Before | Now |
+| - | - | - |
+| Textures held | 75 | 24 |
+| Character images on the card, by calculation | 859 MiB | 107 MiB |
+| Textures each further player adds | 9 | 2: name tag, bone matrices |
+
+- **A leak went with it.** A player who left freed their materials but never their textures, 107 MiB each
+  time. Now everything goes, and a browser test counts it.
+- Tests: `multiplayer.spec.ts` "players share one set of character textures, and leave nothing
+  behind", seen to fail first (27 textures for three players; 6 allowed), and four in `sharedModel.test.ts`.
+- **Still to be confirmed on the GTX 1650**, by repeating the benchmark. The 107 MiB left are within the
+  budget of 150 MB. Since then 1024 textures have cut them to 27.5 MiB (below).
+
+#### Blender ✅
+
+- **Blender 5.2.6 LTS** in `D:\blender-5.2-lts`, the portable build from blender.org, its checksum and
+  signature verified. Its settings stay in its own folder.
+- The Blender 5.3 already in `D:\blender` was not touched.
+- **Claude Code runs it without its window**: `npm run blender -- <script.py>`
+  (`tools/blender/run.ts`). Factory settings every time, only a 5.2, and a failing script fails the
+  command. No add-on and no MCP server.
+
+- Checked with `tools/blender/check.py`: right sizes and axes in the GLB, the same bytes twice, a failing
+  script and a Blender 5.3 both refused.
+
+#### The second jump in mid-air, fixed ✅
+
+The physics calls a character grounded when anything is close beneath the capsule. One rising past the edge of 1 m cover
+was marked as standing for about four ticks, and a second press of jump then worked: 2.05 m instead of 1.39 m, about the
+height of the medium cover. The new tests found the same on slopes of 35° and more and against a step.
+
+- **The fix**: a character moving upwards is never on the ground, whatever the physics reports.
+  One condition in `commitMovementResult` (`shared/src/sim/movement.ts`), run by server and client alike.
+- **Failing test first**: 9 of the 17 new tests failed without it. `tests/integration/jumping.test.ts` presses jump on every
+  tick in the open, beside cover of six heights, against walls, in a corner, at a step, on four slopes, under a ceiling
+  and all over MAP01; and checks landing, and walking off an edge. On each tick the server's and the client's state must be
+  identical.
+- **Normal jumps are unchanged**: in the open, against a wall and at a step, every position of 180 jumps is the same as before, to
+  the last digit. Beside cover, some differ by up to about 2 cm in height: a player passing the edge steers and brakes as
+  in the air, no longer for a moment as if standing.
+- No movement constant was changed. `map01.spec.ts` "the player can cross the map", which failed about half the time,
+  passes 7 of 7, unchanged.
+
+#### Profile, rifle and crate ✅
+
+The [world and asset plan](docs/world-and-asset-plan.md) was approved with conditions on 2026-12-23 (its §8), and holds the
+measurements.
+
+- **Rifle**: 64 of 146 draw calls with 8 players. Merged into one mesh: 8 of 90, and it looks the same.
+- **Pipeline**: `npm run assets` (`tools/asset-pipeline`), with glTF-Transform and Khronos's validator, both
+  for development only. The game's build runs it and does not need Blender.
+- **Crate**: from a Blender script to the training map, in place of `crate-tall`. No collision box changed.
+- **Textures of those who stay**: a browser test now watches one player leave while two stay. No more than the leaver's own two
+  textures are freed, and no image is uploaded again.
+- **MAP01's walls**: with `ROUTE_WALL_OUTSET` at 0 the map is the original, exactly.
+
+#### Character textures at 1024 ✅ *(accepted by the developer 2026-12-23)*
+
+After the [KTX2 trial](docs/texture-compression.md), in which KTX2 failed the loading mark, the developer approved halving the five large
+textures and keeping KTX2 out of the game.
+
+- One shared set takes **27.5 MiB** on the GTX 1650, before 104.5; downloads **3.45 MiB**, before 11.8; loads in **105 ms**, before 238. All
+  measured in the benchmark page, not in a match.
+- `npm run assets` makes them; the originals are unchanged. Sharing and disposal code is unchanged, and its browser test passes.
+- Checks: typecheck and build pass, the build from no built textures; unit 543/543; integration 291/291, run with
+  nothing beside it.
+- **Reproducible**: deleted and rebuilt twice, the five files and their manifest came back identical, byte for byte.
+
+- **Full browser suite: 168 of 168** (2026-12-24, 38.4 min, no retries, with the correction below).
+- The run before it: 166 of 167, 41.4 min. "Holds the weapon through rotation in every stance" ran past its 45 s limit by about
+  1 s, on its last sweep; no check failed. It has taken 35 to 47 s in every full run on this machine, and the textures make no difference: 40.7 s on
+  average with 1024 and 40.4 with 2048, four runs each. Like the rotation test in Milestone 1 it is now split in two, every check kept
+  and the limit unchanged: 20 and 23 s. The whole camera file then passed, 19 of 19.
+- "Is not inverted, and stays that way after full rotations" is the next closest to the limit: 37 to 43 s. Not changed.
+- Logs, on this machine only: `tmp/integration-logs/` (`final-isolated.log`, `browser-full.log`, `camera-look-after.log`).
+
+**The integration failures**
+
+The first is explained and fixed. The second has a likely cause, not a proven one. Nothing points to the textures or the game.
+
+- **"admits the local development client's origin": a race in the test, fixed.** A player whose client has gone is removed at the server's next
+  wake-up, some 8 ms later, not with the socket. The test before fills the room; now and then the next client came first and was refused
+  with reason 11, room full. It is older than Phase 6 (3 runs in 30 at `e461665`). With the server's timer slowed to 60 ms in a copy, the file
+  failed 5 of 5 before the fix, here or at the same race one test earlier, and passes 5 of 5 after. The test now waits for the room to be empty. No
+  assertion was loosened and the server is unchanged.
+- **The 10 failures in one run: likely, not proven, that Windows ran out of temporary ports.** It has 16,384, and holds each for a while after its connection closes. This
+  file opens hundreds of connections, and it was being repeated dozens of times beside the suite. Recreated: with some 16,600 held, 7 tests
+  failed, all in this file, all `EADDRINUSE`. The names of the original 10 were not kept, so it cannot be shown that they were the same.
+- **So: do not run `transport.test.ts` in a loop beside other tests.** A single run of the suite leaves some 560 ports held.
+
+#### Checks, 2026-12-23
+
+- Typecheck and build pass, the build from no built assets and without Blender. Unit 535/535, integration 291/291.
+- Full browser suite: 165 of 166, 40.6 min. The failure was a mistake in a new test, "without its model the box is
+  drawn as before": Vite had added a timestamp to the crate's address, so the test did not block it. Corrected, 3 of 3.
+- **The full suite again, with that corrected: 166 of 166**, 40.2 min.
+- `npm audit`: 0.
+
+#### Next
+
+**The architecture and the pipeline are accepted as built** (developer, 2026-12-23): the crate pipeline, texture sharing,
+collision kept apart, export validation, and builds without Blender.
+
+**The [texture compression trial](docs/texture-compression.md) is done** (2026-12-23, KTX-Software 4.4.2, benchmark page only). KTX2
+fails one pass mark, loading: 603 ms against PNG's 245. PNG at half the size meets all four, and is now in the game. Posing the characters, the largest part of the script after three.js's own drawing, is
+profiled ([report and proposal](docs/pose-performance.md), 2026-12-24): repeated matrix calculation is the cost, not the animation. The GTX 1650 benchmark was repeated and
+approved as the baseline: with 8 players 59 % less graphics memory and 38 % fewer draw calls, from the shared textures, the 1024 textures and the merged rifle together.
+
+**Proposed order.** Each step ends with something to look at.
+
+1. **One shared set of character textures.** ✅ Above, and seen in the GTX 1650 benchmark.
+2. **Where the script time goes**, with 8 players, and what a player's 17 draw calls are. ✅ Measured; the rifle is
+   merged. Posing the characters is the largest part after three.js's own drawing, and is now 57 % cheaper.
+3. **Environment architecture.** ✅ `MapDressing`: placed models in the client only, instanced,
+   checked against the collision boxes in shared code.
+4. **Blender and Claude Code.** ✅ Blender 5.2 LTS, supported until July 2028. Claude Code writes Python scripts, kept in
+   the repository, and runs Blender without its window (`blender --background --python`). The same
+   script gives the same model, it can be tested, and Blender is open only for as long as it runs.
+   The alternative is a community MCP server that drives an open Blender: more direct, but it
+   runs any Python it is sent without a sandbox, and needs Blender and the editor in memory together.
+5. **The pipeline.** ✅ For models; textures come with the next step. Source → validate → optimise → runtime GLB, one asset at a time, with
+   glTF-Transform. Refuses wrong scale or axis, anything over budget, anything uncredited.
+6. **The `toktx` report**: written, with memory measured on the GTX 1650; the encoder's own trial is done, and KTX2 stays out for now.
+   Khronos has replaced `toktx` with `ktx`.
+7. **One test prop** ✅ through the whole chain, from script to game, on the training map. Then the
+   review that IRON VEIL waits for.
+
+**Posing made cheaper** (2026-12-24, both changes approved by the developer; [results](docs/pose-performance.md), §8). Foot grounding and the arm
+solve no longer work out the same bone matrices again and again: 32 and 32 a character, from 202 and 352. With 8 players posing takes 0.59 ms a frame, from
+1.39, and the page's p95 5.40 ms, from 6.30. Bones are identical to the last bit, for the living, the dying and the respawned, on both screens.
+Unit 543/543, integration 305/305 (14 new), typecheck and build pass. Complete browser suite: 168 of 168 (38.8 min) on the second run; the first had one
+failure, a round-trip reading over its limit, which 40 repeats with the old and new code did not bring back.
+
+The developer accepted these results on 2026-12-24. Their own 8-player benchmark: 60 FPS, page's code 4.21 ms mean and 5.55 ms p95, from 4.87 and 6.30.
+
+The developer then moved on to IRON VEIL, below. They have not reported on movement, weapon positioning, death and respawn separately.
+
+### IRON VEIL, first slice 🔄 *(built 2026-12-24, waiting for the developer's review)*
+
+**The order changed at the developer's request** (2026-12-24): a finished, playable slice of the industrial environment first, instead of
+the whole map in grey boxes. It takes from Milestones 4, 5 and 6 what one slice needs. Three maps are planned on the same foundation: IRON VEIL, then
+DEADLINE (urban) and DUSTFALL (desert outpost). The other two are not started. MAP01 is still the default.
+
+**What there is to play**: 36 × 28 m, `?map=IRON_VEIL`. A yard with containers and cover, a raised dock with a ramp and steps, a
+warehouse with a skylight and three open bays, an open container to walk through, six spawns. Chimney, silos and halls stand outside the walls as landmarks.
+
+**What the next maps can use**: textured materials shared by name, a tint for each copy, finishes for floors and roofs, a painted sky that lights the
+map, the Blender kit, 19 models, checks for textures in the pipeline, `--map` in the benchmark (`ARCHITECTURE.md` §8.5 and §9).
+
+#### Checks, 2026-12-24
+
+- Typecheck and production build pass. Unit 549/549, integration 356/356. `npm audit`: 0.
+- Every model agrees with its boxes to 5 cm, and rounds stop where the model is seen. No box is left grey. Nothing without a
+  box is within a player's reach.
+- 12 routes are walked and sprinted, by client and server code together, identical to the bit. Nobody can climb out. No spawn is in sight of another.
+- In the browser: the map loads whole and without errors; a player goes in through a door and is stopped by a wall and by a container; two
+  players join one server, and the walls between them stop every round.
+- Complete browser suite: **171 of 172**, 41.7 min. The failure, "sprint is faster than the default run" on TRAINING, was in the test and older than
+  this work: it read the speed as soon as the state said SPRINT, which begins at 6.3 m/s, and wanted 6.5. It caught the one tick between, at 6.417 m/s, which
+  is seven ticks of 0.917 from standing. It now waits for full speed, as its comment always said; no assertion was changed. Passes 5 of 5. The complete
+  suite was not run again after this change to one test.
+
+#### Measured
+
+Automated, on the developer's GTX 1650, 8 players ([BENCHMARK.md](BENCHMARK.md) §4.4). It is not the developer's own run.
+
+| | MAP01 | IRON VEIL | Budget |
+| - | - | - | - |
+| FPS: average / 1 % low | 60 / 60 | 60 / 60 | 60 |
+| Page's own code, p95 | 5.3 to 5.5 ms | **6.8 to 7.0 ms** | 6 ms: **over** |
+| GPU, mean | 2.8 to 2.9 ms | 4.6 ms | 12 ms |
+| Draw calls, most | 153 | 187 | 300 |
+| Triangles, mean | 231,000 | 296,000 | 900,000 |
+| Map textures, by calculation | 0 | 84 MB | 250 MB |
+| Map download | | 16 MiB: 15.4 of textures, 0.9 of models | 25 MB |
+| Collision boxes | 39 | 82 | 250 |
+| Server tick, mean of 3 runs | 0.431 ms | 0.433 ms | within 10 % |
+
+Levels of detail were not made: at a third of the triangle budget they would save nothing that is short.
+
+#### Known problems
+
+- **The page's own code is over its budget**, and the slice is about a quarter of the planned map. No frame was late. The extra time is three.js submitting more
+  draw calls. This has to be settled before the map grows. (Since settled without firing: below.)
+- **A software renderer draws this map eight times slower than MAP01** (0.88 s a frame against 0.10 s at 1280 × 720); half of that is the sky's reflections. It
+  matters for the browser tests only, which therefore use a small page and let both players join together.
+- **Not judged yet:** whether players stand out well enough, in the warehouse's shade above all. The rule is 40 m; the slice's longest line is shorter.
+- No fighting was measured, as on MAP01. (Since measured: below.)
+
+### IRON VEIL after the developer's first review, 2026-12-24
+
+They called the slice a solid visual foundation, too small for eight, and asked for a much larger, interconnected map, sparks on metal, and bullet marks that last and
+are not square. In order:
+
+1. **Performance of the slice.** ✅ Without firing. The scenery is merged by material and zone; characters out of view are not drawn, have a shadow material of
+   their own and no separate shadow for eyes and eyebrows; shaders and textures are prepared while loading, which ends a stall of about a quarter of a second in play. p95
+   5.3 to 5.9 ms, from 7.3 to 7.5; draw calls 81 from 150 ([BENCHMARK.md](BENCHMARK.md) §4.5). **With everyone firing it is over the budget**, 6.6 to 9.6 ms.
+2. **Impact effects.** ✅ Sparks and a flash on metal, chips and dust on concrete, splinters on wood; irregular round marks on the visible surface, for 45 s, 512 at
+   most. They apply to every map; MAP01's flat surfaces count as concrete. **Not yet seen by the developer in play.**
+3. **The larger map.** ⏸ Proposed in [docs/iron-veil-expansion.md](docs/iron-veil-expansion.md). Not to be built until they approve it.
+
+Known then, since put right (below): a shooter's own marks were predicted, and could be left on the wall behind a player they hit.
+
+Checks on the final code: typecheck, production build, unit 563/563, integration 371/371. **Complete browser suite, first complete run: 168 passed, 4 failed, 1 did not run**, 1.1 h
+against about 36 min on 2026-12-23. **Second complete run, same code, the same day: 173 of 173, 40.6 min, no retries**, one worker. The machine's processor was 88 % busy on
+average, tests included, with 364 MB of memory free at the least. One green run is not yet stability.
+
+Of the first run:
+
+- Two camera tests ("survives rapid direction reversal", "is not inverted, and stays that way after full rotations") and "shows the hit marker on a damaging hit" ran
+  out of their 45 s. In "a wall between them stops every shot" a player walked 2.4 m too far before any shot, which fits a key released late. The test after it was skipped.
+- All five passed twice afterwards on the same code, with the machine quiet. The hit marker test took 11 to 12 s, against 84 s in the complete run.
+- Three of the four were also run on the last commit, in turns with today's code: 21.0 and 22.7 s against 29.2 and 22.3; 36.3 and 38.3 against 42.2 and 39.7;
+  10.5 and 12.6 against 11.9 and 11.1. The wall test could not be compared: the server refused the old copy's port.
+- So today's code does not explain the failures. Other load on the machine is the likely cause, not a proven one: it was not recorded during the run.
+- Corrected the same day: today's code does **not** load 2 s slower. To a finished picture on TRAINING it takes 2.66 s on average, as the last commit does; preparing
+  shaders costs about 0.4 s of that. The camera test is slow because it draws some 340 frames at 1280 × 720, at 80 to 89 ms each on the software renderer.
+
+**Developer's decision, 2026-12-24.** The expansion plan is approved as a design direction. The larger map is **not** to be built until: page code with 8 players firing is
+below 6 ms at p95, or repeated evidence shows a limitation of the benchmark; the full browser suite is stable; bullet marks come from the server's confirmed result; and
+neither IRON VEIL nor MAP01 has regressed. Substantial fixes are to be proposed before they are made. Measurements: [BENCHMARK.md](BENCHMARK.md) §4.6.
+
+**Work on those conditions, 2026-12-24.** Waits for the developer's review.
+
+| Condition | State |
+| - | - |
+| Firing p95 below 6 ms | ❌ **Not reliably.** 5.85, 6.37 and 6.00 ms in three valid runs; a fourth was not valid ([BENCHMARK.md](BENCHMARK.md) §4.7) |
+| Stable browser suite | ❌ **Not yet.** 173/173, then 174/174, then with the bullet-mark change **170 passed, 3 failed, 1 not run** (45 min, no retries, one worker). The three files run again: 30/30 |
+| Marks from the server's result | ✅ Every mark, the shooter's own included, lies where the server says the round struck |
+| No regressions | ✅ In every automated check. Not yet played by the developer |
+
+- **Other players' shots:** the drawn surface is found through an index of each model's triangles; the muzzle without updating the whole body; tracers in one draw,
+  muzzle flashes in two. Old and new were drawn side by side and compared: no pixel differs in 18 views. Bones are the same to the last bit.
+- **Benchmark:** `--shooting` now has all eight firing, not in step, checks its count of shots against the server's, and refuses to run past the ammunition.
+- **Browser tests:** `camera-look` and `locomotion` run at 640 × 360, assertions and time limits untouched. Seven deliberate defects were tried: six caught, and one,
+  a drawn body moved off its collision, missed at 1280 × 720 as well. No browser test in those two files looks for that.
+- **Bullet marks:** the server sends a shooter their own `SHOT` too, by the developer's approval **as an exception that stays on version 5** (`NETWORK_PROTOCOL.md` §5.7).
+  Flash, tracer and sparks come at once; the mark comes with the server's word, where it says. Rejected shots and player hits leave none, and a shot from a corrected position
+  is marked where it really went. Tried in browsers with the client and the server of `e461665`, both ways round. A new page on an old server lacks its own marks, nothing else.
+- **Drawing the scene was profiled, 2026-12-24; nothing of it is changed.** Proposed: skip characters' bones when drawing, and join the scenery into fewer meshes. In trial builds firing p95
+  fell from 6.05 to 5.58 ms, all ten runs below 6. Waits for the developer's review: [docs/scene-rendering-performance.md](docs/scene-rendering-performance.md).
+- **The three failures of 2026-12-24's last full run:**
+  - *IRON VEIL loading, and MAP01's frame rate:* the development server reloaded the page during the test, in IRON VEIL's case several times. No source file changed. **What set it off is not known:**
+    a listener on that server heard no reload during the 15 minutes of the second run.
+  - *A frozen page coming back:* **a real fault, there since Phase 4, not mended.** A resume token is spent when the server accepts it. If the welcome then does not reach the client in time,
+    the client has only the spent one, and joins as a new player: health, ammunition and place are lost. Shown directly on `ResumeTokens`. The mend is the developer's to approve.
+  - The test not run was the one for confirmed bullet marks, skipped because the one before it failed. It passed in the second run.
+- Checks after the bullet-mark change: typecheck, build, unit 579/579, integration 374/374, `npm audit` 0. Eight unit tests went with the client's own guess at the server's result,
+  which the server's message replaces; six new ones cover the marks.
 
 ### Acceptance
 
@@ -2556,8 +2988,8 @@ Each ends with your review, and the next waits for it.
 
 ### Budgets
 
-Proposals. They are not measurements: this machine draws in software, so only
-your laptop can confirm them, which is what M0 is for.
+Confirmed unchanged by the developer after Milestone 1, whose benchmark measured them on MAP01
+only (`BENCHMARK.md` §5).
 
 | Per frame, worst view | Budget |
 | --------------------- | ------ |
@@ -2570,12 +3002,17 @@ your laptop can confirm them, which is what M0 is for.
 
 ### Risks
 
-- **Finding the art.** Free industrial kits differ in style and scale. M4 finds
+- **Milestone 2: the game's own code is over its budget.** p95 7.6 ms against 6 with 8 players on
+  the GTX 1650, before there is an environment and without shooting. Each extra player costs about
+  0.44 ms. The mean, 5.5 ms, is still inside.
+- **Milestone 2: character textures were far over theirs**, about 860 MiB with 8 players against
+  150 MB. Shared since: 107 MiB by calculation, to be confirmed on the GTX 1650.
+- **Finding the art.** Free industrial kits differ in style and scale. Milestone 6 finds
   that out on one corner, before a whole map depends on it.
 - **Box-only collision.** Pipes and round tanks can only be approximated. Those a
   player can hide behind have to be boxy enough for the 5 cm rule.
-- **The floor's seams.** Characters can catch where two floor boxes meet, so the
-  floor is laid in as few boxes as possible.
+- **A larger floor.** Rapier's contacts are less exact on a larger box. The movement
+  fix was measured on floors up to 400 m: no stops, and at worst 2 mm into the floor.
 
 ---
 
@@ -2790,7 +3227,7 @@ Questions are defined in `PROJECT.md` §6. Nothing below may be assumed.
 | 3 | ✅ complete — Q13 answered (local only) on 2026-12-19 |
 | 4 | ✅ complete — Q1 answered (8 players) on 2026-12-19; accepted 2026-12-21. Q24 (should players block each other?) raised, blocks nothing |
 | 5 | ✅ complete — Q4–Q7 answered 2026-12-21; accepted 2026-12-23 |
-| 6 | The developer's word to start |
+| 6 | The developer's review of the texture compression report |
 | Match Flow | Q2, Q3, Q8, Q14 |
 | 7 | Q15, Q16, Q17 |
 | 8 | Q10, Q11, Q19 |

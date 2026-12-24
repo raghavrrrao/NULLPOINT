@@ -339,6 +339,16 @@ export function stepCharacterMovement(
 export const REST_SETTLE_EPSILON = 0.0005;
 
 /**
+ * How much of a tick's rise may go missing before it means a ceiling, metres.
+ *
+ * Sliding up along a wall, Rapier's controller returns up to half a millimetre
+ * less than it was asked for. Taking that for a ceiling ended most jumps made
+ * against a wall or cover a few ticks after take-off. A real ceiling that is
+ * this close to being cleared stops the next tick completely.
+ */
+export const CEILING_TOLERANCE = 0.001;
+
+/**
  * Writes the result of the collision solve back into the simulation state.
  *
  * Horizontal velocity is deliberately **not** rewritten from the applied
@@ -374,13 +384,16 @@ export function commitMovementResult(
 
   // A ceiling is the one case that must feed back: without it the character
   // keeps its upward velocity while pinned under an overhang and hangs there.
-  if (state.velocity.y > 0 && appliedDisplacement.y < requestedDisplacement.y - 1e-5) {
+  if (state.velocity.y > 0 && appliedDisplacement.y < requestedDisplacement.y - CEILING_TOLERANCE) {
     state.velocity.y = 0;
   }
 
+  // The solver reports ground for anything close beneath the capsule, and a
+  // jump passing the edge of cover has that. Rising is never standing: taking
+  // its word gave a second jump in mid-air.
   const wasGrounded = state.grounded;
-  state.grounded = grounded;
-  if (grounded) {
+  state.grounded = grounded && state.velocity.y <= 0;
+  if (state.grounded) {
     state.timeSinceGrounded = 0;
     if (state.velocity.y < 0) state.velocity.y = config.groundStickVelocity;
   } else if (wasGrounded) {

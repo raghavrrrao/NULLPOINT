@@ -13,6 +13,7 @@ import {
   type HumanoidRig,
   type Posture,
 } from "./rig.ts";
+import { disposeCopy } from "./sharedModel.ts";
 
 const log = createLogger("humanoid-rig");
 
@@ -235,13 +236,7 @@ export function buildHumanoidRig(
     arms,
     torso,
     dispose(): void {
-      gltfScene.traverse((object) => {
-        if (object instanceof THREE.Mesh) {
-          object.geometry.dispose();
-          const materials = Array.isArray(object.material) ? object.material : [object.material];
-          for (const material of materials) material.dispose();
-        }
-      });
+      disposeCopy(gltfScene);
     },
   };
 

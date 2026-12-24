@@ -8,6 +8,7 @@ import { createLocomotionClips, LocomotionClip } from "./clips.ts";
 import { buildHumanoidRig } from "./humanoidRig.ts";
 import { QUATERNIUS_BONE_MAP, QUATERNIUS_RIG } from "./quaterniusSkeleton.ts";
 import { createHumanoidRig, normalizeToHeight, type HumanoidRig } from "./rig.ts";
+import { copyModel, disposeCopy, disposeModel, prepareModel } from "./sharedModel.ts";
 
 const log = createLogger("character");
 
@@ -32,6 +33,7 @@ export interface CharacterAsset {
    * the aim pose and arm IK run unchanged against either.
    */
   readonly rig: HumanoidRig | null;
+  /** Frees what is this character's own. The model it was made from is the library's. */
   dispose(): void;
 }
 
@@ -123,7 +125,13 @@ function createPlaceholderCharacter(): CharacterAsset {
   };
 }
 
-async function loadGlbCharacter(url: string): Promise<CharacterAsset> {
+/** A loaded model, as authored: never posed or drawn itself, only copied. */
+interface CharacterModel {
+  readonly scene: THREE.Object3D;
+  readonly animations: readonly THREE.AnimationClip[];
+}
+
+async function loadModel(url: string): Promise<CharacterModel> {
   // The glTF references its buffer and textures by bare filename. Vite
   // fingerprints emitted assets, so those names no longer exist as paths —
   // every request is routed through the emitted-asset map instead.
@@ -132,36 +140,31 @@ async function loadGlbCharacter(url: string): Promise<CharacterAsset> {
 
   const gltf = await new GLTFLoader(manager).loadAsync(url);
 
-  gltf.scene.traverse((object) => {
-    if (object instanceof THREE.Mesh) {
-      object.castShadow = true;
-      object.receiveShadow = true;
-      // Skinned meshes are culled against their un-posed bounding box, so a
-      // character can vanish when an arm swings outside it.
-      object.frustumCulled = false;
-    }
-  });
+  prepareModel(gltf.scene);
 
-  const built = buildHumanoidRig(gltf.scene, QUATERNIUS_BONE_MAP, {
+  log.info(`loaded character from ${url}: ${gltf.animations.length} clips`);
+  return { scene: gltf.scene, animations: gltf.animations };
+}
+
+function buildCharacter(model: CharacterModel): CharacterAsset {
+  const scene = copyModel(model.scene);
+  const built = buildHumanoidRig(scene, QUATERNIUS_BONE_MAP, {
     ...QUATERNIUS_RIG,
     targetHeight: PLAYER_CONFIG.standHeight,
   });
 
   if (built === null) {
+    disposeCopy(scene);
     throw new Error("character skeleton could not be mapped; see the log for the missing joints");
   }
 
   // Read the bind pose and bake before anything poses the skeleton: the
   // retargeter measures the character's rest frame, and a posed skeleton would
   // silently bake the pose into every clip.
-  const supplied = matchClips(gltf.animations);
+  const supplied = matchClips(model.animations);
   const clips = withGeneratedClips(built.rig, supplied);
   const assetClips = [...supplied.keys()];
 
-  log.info(
-    `loaded character from ${url}: ${gltf.animations.length} clips, ` +
-      `scaled ×${built.appliedScale.toFixed(4)} from ${built.sourceHeight.toFixed(3)} m`,
-  );
   if (assetClips.length < ALL_CLIPS.length) {
     const generated = ALL_CLIPS.filter((slot) => !supplied.has(slot));
     log.warn(
@@ -182,24 +185,49 @@ async function loadGlbCharacter(url: string): Promise<CharacterAsset> {
 }
 
 /**
- * Loads the player character.
+ * Makes the characters of one game, local and remote, from one loaded model.
  *
- * No network request is made unless `VITE_CHARACTER_GLB` is set, so the default
- * build produces no failed requests. If a configured GLB fails to load the
- * prototype falls back to the placeholder rather than failing to start.
+ * The model is fetched for the first character and kept: its geometry and
+ * textures are shared by all (`sharedModel.ts`). If it cannot be loaded, the
+ * character is the placeholder rather than the game failing to start, and the
+ * next one tries again.
  */
-export async function loadCharacterAsset(): Promise<CharacterAsset> {
-  // An explicit override wins, otherwise the bundled Quaternius character.
-  const override = import.meta.env["VITE_CHARACTER_GLB"];
-  const url =
-    typeof override === "string" && override.length > 0 ? override : CHARACTER_GLTF_URL;
+export class CharacterLibrary {
+  private model: Promise<CharacterModel> | null = null;
+  private disposed = false;
 
-  try {
-    return await loadGlbCharacter(url);
-  } catch (error) {
-    // Loudly, not silently: a missing character is a real problem, but it must
-    // not stop the game from starting.
-    log.error(`failed to load the character from ${url}; falling back to placeholder`, error);
-    return createPlaceholderCharacter();
+  async create(): Promise<CharacterAsset> {
+    // An explicit override wins, otherwise the bundled Quaternius character.
+    const override = import.meta.env["VITE_CHARACTER_GLB"];
+    const url = typeof override === "string" && override.length > 0 ? override : CHARACTER_GLTF_URL;
+
+    try {
+      this.model ??= loadModel(url);
+      return buildCharacter(await this.model);
+    } catch (error) {
+      this.model = null;
+      // Loudly, not silently: a missing character is a real problem, but it must
+      // not stop the game from starting.
+      log.error(`failed to load the character from ${url}; falling back to placeholder`, error);
+      return createPlaceholderCharacter();
+    }
+  }
+
+  /**
+   * The model itself, or `null` if it did not load: for `Renderer.prepare` only.
+   * Its materials are those of every character but the local one, which is made
+   * to fade, and live as long as the game, so what is prepared stays so.
+   */
+  async sharedModel(): Promise<THREE.Object3D | null> {
+    return (await this.model)?.scene ?? null;
+  }
+
+  /** Frees the shared model. Call it after every character has been disposed of. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.model
+      ?.then((model) => disposeModel(model.scene))
+      .catch(() => log.debug("no character model to free: it never loaded"));
   }
 }

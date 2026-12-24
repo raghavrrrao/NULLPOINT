@@ -77,6 +77,15 @@ const RAMP_ANGLE = Math.atan2(RAMP_RISE, RAMP_RUN);
 const RAMP_LENGTH = Math.hypot(RAMP_RISE, RAMP_RUN);
 const RAMP_THICKNESS = 0.4;
 
+/**
+ * How far both route walls stand outward of where they were first built
+ * (x = ±16.5), metres. There the gap beside the stairs and the ramp was 0.70 m,
+ * and a player needs 0.72 m: many who walked in stuck. Now it is 0.80 m. Zero
+ * restores the original map.
+ */
+const ROUTE_WALL_OUTSET = 0.1;
+const ROUTE_WALL_X = 16.5 + ROUTE_WALL_OUTSET;
+
 /** East stairs, climbing from the arena floor to the platform deck. */
 function stairs(): ArenaBox[] {
   const steps: ArenaBox[] = [];
@@ -151,13 +160,13 @@ export const MAP01_GEOMETRY: readonly ArenaBox[] = [
   // At x = ±12.5 these ran straight across the foot of the stairs and the ramp:
   // the capsule jammed against the wall and never reached the first tread, so
   // neither climb was usable. They sit outboard of both climbs now.
-  { name: "m01-route-wall-w", position: [-16.5, 1.6, 5], size: [0.6, 3.2, 14], surface: "wall" },
-  { name: "m01-route-wall-e", position: [16.5, 1.6, 5], size: [0.6, 3.2, 14], surface: "wall" },
+  { name: "m01-route-wall-w", position: [-ROUTE_WALL_X, 1.6, 5], size: [0.6, 3.2, 14], surface: "wall" },
+  { name: "m01-route-wall-e", position: [ROUTE_WALL_X, 1.6, 5], size: [0.6, 3.2, 14], surface: "wall" },
   // A doorway-height gap in each, so a player can cut through mid-route. The
   // opening is 3 m — comfortably more than the 0.68 m capsule, with room for the
   // third-person camera to follow.
-  { name: "m01-route-cut-w", position: [-16.5, 4.6, 5], size: [0.6, 2.8, 3], surface: "wall" },
-  { name: "m01-route-cut-e", position: [16.5, 4.6, 5], size: [0.6, 2.8, 3], surface: "wall" },
+  { name: "m01-route-cut-w", position: [-ROUTE_WALL_X, 4.6, 5], size: [0.6, 2.8, 3], surface: "wall" },
+  { name: "m01-route-cut-e", position: [ROUTE_WALL_X, 4.6, 5], size: [0.6, 2.8, 3], surface: "wall" },
 
   // Cover inside each route, so a flanker is not defenceless in a corridor.
   { name: "m01-route-cover-w", position: [-20.5, COVER_MEDIUM / 2, -2], size: [2, COVER_MEDIUM, 2], surface: "prop" },

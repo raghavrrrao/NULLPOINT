@@ -603,3 +603,59 @@ test("a frozen page comes back with no shot, damage or round duplicated", async 
   expect(consoleErrors(alpha, true)).toEqual([]);
   expect(consoleErrors(bravo)).toEqual([]);
 });
+
+/** One drawn frame of what a round has done to the map. */
+interface ImpactFrame {
+  shots: number;
+  marks: number;
+  inAir: number;
+}
+
+test("a round is seen to strike at once, and marks the map only once the server has confirmed it", async ({ browser }) => {
+  const live = await start();
+  const alpha = await join("alpha", live, browser);
+  const bravo = await join("bravo", live, browser);
+  await seeEachOther(alpha, bravo);
+  await bravoStepsOut(bravo);
+  expect(await engagePointerLock(alpha.page), "pointer lock for the mouse button").toBe(true);
+
+  // Into a player: whatever is behind them, nothing is marked.
+  const hit = await hitOnce(alpha.page, "bravo");
+  await frames(alpha.page, 20);
+  const { state: afterHit } = await netState(alpha.page);
+  expect(afterHit.impacts.marks).toBeLessThanOrEqual(hit.weapon.shotsFired - hit.hits);
+
+  // Into the floor, away from bravo, every frame kept from before the click.
+  const at = afterHit.position;
+  const away = requireRemote((await netState(alpha.page)).net, "bravo").position;
+  const length = horizontalDistance(at, away);
+  await aimAt(alpha.page, at.x - ((away.x - at.x) / length) * 4, 0, at.z - ((away.z - at.z) / length) * 4);
+  await alpha.page.evaluate(() => {
+    type Inspected = { impacts: { marks: number; sparks: number; chips: number; puffs: number }; net: { combat: { weapon: { shotsFired: number } } } };
+    const game = (window as unknown as { __NULLPOINT__: { inspect(): Inspected } }).__NULLPOINT__;
+    const kept: ImpactFrame[] = [];
+    (window as unknown as { __impacts__: ImpactFrame[] }).__impacts__ = kept;
+    const keep = (): void => {
+      const { impacts, net } = game.inspect();
+      const inAir = impacts.sparks + impacts.chips + impacts.puffs;
+      kept.push({ shots: net.combat.weapon.shotsFired, marks: impacts.marks, inAir });
+      requestAnimationFrame(keep);
+    };
+    requestAnimationFrame(keep);
+  });
+  await fireRounds(alpha.page, 1);
+  await untilNet(alpha.page, "the server to confirm the shot", ({ impacts }) => impacts.marks === afterHit.impacts.marks + 1);
+
+  const kept = await alpha.page.evaluate(() => (window as unknown as { __impacts__: ImpactFrame[] }).__impacts__);
+  const first = kept.find(({ shots }) => shots > hit.weapon.shotsFired);
+  expect(first?.inAir, "seen in the frame that fired it").toBeGreaterThan(0);
+  expect(first?.marks, "and nothing that lasts yet").toBe(afterHit.impacts.marks);
+
+  // On both screens in the same place.
+  const fired = (await combat(alpha.page)).weapon.shotsFired;
+  const { state: atBravo } = await untilNet(bravo.page, "bravo to see it", (_, net) => requireRemote(net, "alpha").shotsShown >= fired);
+  const [mine, theirs] = [(await netState(alpha.page)).state.impacts.lastMark, atBravo.impacts.lastMark];
+  if (mine === null || theirs === null) throw new Error("the round left no mark");
+  expect(Math.hypot(...mine.point.map((value, axis) => value - (theirs.point[axis] ?? Infinity)))).toBeLessThan(0.05);
+  for (const joined of [alpha, bravo]) expect(consoleErrors(joined)).toEqual([]);
+});

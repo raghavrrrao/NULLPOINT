@@ -27,6 +27,7 @@ import type { FreeWay } from "../../packages/client/src/character/deathPose.ts";
 import { createLocomotionClips } from "../../packages/client/src/character/clips.ts";
 import { BoneName } from "../../packages/client/src/character/rig.ts";
 import { ImpactEffects } from "../../packages/client/src/combat/ImpactEffects.ts";
+import { MuzzleFlashes } from "../../packages/client/src/combat/MuzzleFlash.ts";
 import { RemotePlayer } from "../../packages/client/src/entities/RemotePlayer.ts";
 import { EntityInterpolator } from "../../packages/client/src/net/Interpolator.ts";
 import { resolveShots } from "../../packages/server/src/combat/ShotResolver.ts";
@@ -115,7 +116,7 @@ export class RemoteStage {
     this.room = new Room(world);
     this.watcher = this.room.addPlayer("watcher");
     this.target = this.room.addPlayer("target");
-    this.remote = new RemotePlayer(this.target.playerId, "target", freeWay);
+    this.remote = new RemotePlayer(this.target.playerId, "target", new MuzzleFlashes(), freeWay);
     this.remote.attachAsset(assetOf(model));
   }
 
@@ -156,7 +157,7 @@ export class RemoteStage {
       // As `NetworkCombat` does: once the target is drawn where they fired from.
       while (this.pendingShots[0] !== undefined && this.pendingShots[0].serverTimeMs <= this.viewTimeMs) {
         const shot = this.pendingShots.shift();
-        if (shot !== undefined) this.remote.showShot(shot.end, this.effects, null);
+        if (shot !== undefined) this.remote.showShot(shot.end, this.effects, false);
       }
       // As the renderer does: a skinned mesh is only up to date after this.
       this.remote.object.updateMatrixWorld(true);
@@ -312,7 +313,7 @@ export const KEYS = {
 } as const;
 
 /** Name tags and glows are painted on canvases; nothing here looks at them. */
-function stubDocument(): void {
+export function stubDocument(): void {
   if ("document" in globalThis) return;
   const canvas = { width: 0, height: 0, getContext: () => null };
   Object.defineProperty(globalThis, "document", { value: { createElement: () => canvas }, configurable: true });

@@ -197,9 +197,9 @@ describe("hits", () => {
     assert.equal(damaged.damage, 25);
     assert.equal(damaged.health, 75);
     assert.deepEqual(damaged.attackerPosition, firedFrom);
-    // The shooter draws its own shot; everyone else is told about it.
-    assert.equal(rig.eventsFor(alpha, CombatEventKind.Shot).length, 0);
+    // Everyone is told of the shot, the shooter in the same words (§5.7).
     assert.equal(only(rig, bravo, CombatEventKind.Shot).outcome, ShotOutcome.Player);
+    assert.deepEqual(only(rig, alpha, CombatEventKind.Shot), only(rig, bravo, CombatEventKind.Shot));
     assert.equal(rig.eventsFor(bravo, CombatEventKind.Hit).length, 0, "only the shooter sees the hit marker");
     assert.equal(healthOf(rig, bravo), 75);
 

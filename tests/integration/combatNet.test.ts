@@ -141,7 +141,7 @@ after(async () => {
 });
 
 describe("S_COMBAT over a socket", () => {
-  it("tells the shooter of the hit, the victim of the damage, and the rest of the shot", async () => {
+  it("tells the shooter of the hit, the victim of the damage, and everyone of the shot", async () => {
     const alpha = await Client.join("alpha");
     const bravo = await Client.join("bravo");
     const watcher = await Client.join("watcher");
@@ -167,7 +167,7 @@ describe("S_COMBAT over a socket", () => {
       for (let i = 0; i < 10 && damagedAt() < 0; i++) await advance(bravo);
       // Each client reads its own socket: the victim having its frame says
       // nothing about whether the shooter has read theirs yet.
-      await alpha.until(() => alpha.combat().length > 0);
+      await alpha.until(() => alpha.combat().length > 1);
 
       const hit = alpha.combat().find((e) => e.kind === CombatEventKind.Hit);
       assert.ok(hit?.kind === CombatEventKind.Hit);
@@ -178,17 +178,17 @@ describe("S_COMBAT over a socket", () => {
       assert.equal(damaged.health, 75);
 
       await watcher.until(() => watcher.combat().length > 0);
-      for (const observer of [bravo, watcher]) {
+      for (const observer of [alpha, bravo, watcher]) {
         const shot = observer.combat().find((e) => e.kind === CombatEventKind.Shot);
-        assert.ok(shot?.kind === CombatEventKind.Shot, "the shot is drawn for everyone else");
+        assert.ok(shot?.kind === CombatEventKind.Shot, "everyone is told of the shot, the shooter too");
         assert.equal(shot.shooterId, alpha.playerId);
         assert.equal(shot.outcome, ShotOutcome.Player);
         assert.deepEqual(shot.end, hit.point, "everyone is told the same place");
       }
       assert.deepEqual(
         alpha.combat().map((e) => e.kind),
-        [CombatEventKind.Hit],
-        "the shooter is told of the hit and nothing else",
+        [CombatEventKind.Shot, CombatEventKind.Hit],
+        "the shooter is told of the shot, then of the hit, and nothing else",
       );
       assert.deepEqual(
         watcher.combat().map((e) => e.kind),

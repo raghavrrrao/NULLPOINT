@@ -41,6 +41,7 @@ export interface CharacterBody {
 
 const IDENTITY_ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 const UP = { x: 0, y: 1, z: 0 };
+const DOWN = { x: 0, y: -1, z: 0 };
 /** How far below a candidate spawn spot the floor may be, metres. */
 const SPAWN_MAX_DROP = 2;
 
@@ -69,10 +70,23 @@ export class ServerCharacterPhysics implements CharacterPhysics {
   }
 
   sweepUpBlocked(origin: Readonly<Vec3>, radius: number, distance: number): boolean {
+    return this.sweep(origin, UP, radius, distance) !== null;
+  }
+
+  sweepDown(origin: Readonly<Vec3>, radius: number, distance: number): number | null {
+    return this.sweep(origin, DOWN, radius, distance);
+  }
+
+  private sweep(
+    origin: Readonly<Vec3>,
+    direction: Readonly<Vec3>,
+    radius: number,
+    distance: number,
+  ): number | null {
     const hit = this.world.castShape(
       origin,
       IDENTITY_ROTATION,
-      UP,
+      direction,
       new RAPIER.Ball(radius),
       0,
       distance,
@@ -81,7 +95,7 @@ export class ServerCharacterPhysics implements CharacterPhysics {
       undefined,
       this.character.collider,
     );
-    return hit !== null;
+    return hit === null ? null : hit.time_of_impact;
   }
 
   moveCapsule(requested: Readonly<Vec3>, applied: Vec3): boolean {

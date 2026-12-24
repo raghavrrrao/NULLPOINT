@@ -39,3 +39,6 @@ Thumbs.db
 # Local scratch
 tmp/
 *.local
+
+# Python, from the Blender scripts
+__pycache__/

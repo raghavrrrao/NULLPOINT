@@ -22,7 +22,7 @@ export class CharacterFade {
       if (!(node instanceof THREE.Mesh)) return;
       const own: THREE.Material | THREE.Material[] = node.material;
       for (const material of Array.isArray(own) ? own : [own]) {
-        // The muzzle flash is blended already, and stays as bright as ever.
+        // What is blended already stays as it is.
         if (material.transparent) continue;
         // On from the start: turning it on needs a different shader, and
         // compiling that would stall the very frame a wall arrives in.

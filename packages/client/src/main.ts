@@ -62,6 +62,9 @@ async function bootstrap(): Promise<void> {
   // failing to start; the regression suites use it to load the training arena.
   const map = resolveMap(params.get("map"));
   const session = sessionIfAsked(params, map.id);
+  // Statically false in every other build, which then drops the module.
+  const benchmark =
+    import.meta.env.MODE === "benchmark" ? (await import("./benchmark/index.ts")).prepareBenchmark(params) : null;
   const game = await Game.create(
     { container, hud, lockOverlay, crosshair, hitMarker, ammo, netgraph, netStatus, lookSettings, health, damage, death },
     map,
@@ -75,6 +78,8 @@ async function bootstrap(): Promise<void> {
     // banner shows how it goes.
     afterFirstFrame(() => session.start().catch((error: unknown) => log.warn("not joined", error)));
   }
+
+  benchmark?.run(game).catch((error: unknown) => showFatal("The benchmark stopped.", error));
 
   if (import.meta.env.DEV) {
     // Development-only automation surface. `import.meta.env.DEV` is statically

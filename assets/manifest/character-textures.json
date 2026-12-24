@@ -1,0 +1,22 @@
+{
+  "T_Superhero_Male_Dark": {
+    "size": 1024,
+    "pixels": "653a30c8d3f56d1ba47b09f70db965b2b5f437285037785f20a84bb9305e77cf"
+  },
+  "T_Superhero_Male_Normal": {
+    "size": 1024,
+    "pixels": "10cbe93a88cbf46778e29d2c032d652bb6019372b4229e6dd5df7b1780ee12a1"
+  },
+  "T_Superhero_Male_Roughness": {
+    "size": 1024,
+    "pixels": "1daea78db749ec0da4bfd0a1c24897ba84a1e9988b62f903d28c5137ed24694a"
+  },
+  "T_Hair_1_BaseColor": {
+    "size": 1024,
+    "pixels": "7214b244c6ef1e5abb56fd4a7a117e71ae3adeec91365aa06d5d1fb87f0f388f"
+  },
+  "T_Hair_1_Normal": {
+    "size": 1024,
+    "pixels": "62833a5b80ae32a9df882e11356aea1347047795e30498d28b0a194ee5ea5f23"
+  }
+}

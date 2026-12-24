@@ -33,6 +33,9 @@ const upperDirection = new THREE.Vector3();
 const lowerDirection = new THREE.Vector3();
 const third = new THREE.Vector3();
 const basis = new THREE.Matrix4();
+const toParent = new THREE.Matrix4();
+/** What a decomposition gives that nobody asked for. */
+const unused = new THREE.Vector3();
 const scratchQuaternion = new THREE.Quaternion();
 const twist = new THREE.Quaternion();
 
@@ -62,6 +65,9 @@ function frame(out: THREE.Quaternion, a: THREE.Vector3, b: THREE.Vector3): THREE
 /**
  * Points `chain` so its wrist lands on `wristWorld`.
  *
+ * The world matrix of what the shoulder hangs from must be up to date: the
+ * caller solves two arms on one chest, and works it out once for both.
+ *
  * @param poleWorld A world-space point the elbow should bend toward. For a rifle
  *                  stance this is below and outside the shoulder, which is what
  *                  keeps the elbows down instead of splayed like a chicken.
@@ -77,14 +83,11 @@ export function solveArmIK(
   const parent = chain.upper.parent;
   if (parent === null) return;
 
-  parent.updateWorldMatrix(true, false);
-
   // Everything is solved in the shoulder's parent space, where the shoulder is
   // simply at `upper.position` and no world transforms confuse the geometry.
-  targetLocal.copy(wristWorld);
-  parent.worldToLocal(targetLocal).sub(chain.upper.position);
-  poleLocal.copy(poleWorld);
-  parent.worldToLocal(poleLocal).sub(chain.upper.position);
+  toParent.copy(parent.matrixWorld).invert();
+  targetLocal.copy(wristWorld).applyMatrix4(toParent).sub(chain.upper.position);
+  poleLocal.copy(poleWorld).applyMatrix4(toParent).sub(chain.upper.position);
 
   const upperLength = chain.upperLength;
   const lowerLength = chain.lowerLength;
@@ -136,10 +139,10 @@ export function solveArmIK(
 
   // What the hand still has to turn from there, and how much of that is twist
   // about the forearm.
-  chain.lower.updateWorldMatrix(true, false);
-  chain.hand.quaternion
-    .copy(chain.lower.getWorldQuaternion(scratchQuaternion).invert())
-    .multiply(handWorldQuaternion);
+  chain.upper.updateWorldMatrix(false, false);
+  chain.lower.updateWorldMatrix(false, false);
+  chain.lower.matrixWorld.decompose(unused, scratchQuaternion, unused);
+  chain.hand.quaternion.copy(scratchQuaternion.invert()).multiply(handWorldQuaternion);
   const { x, y, z, w } = chain.hand.quaternion;
   const about = x * restDirection.x + y * restDirection.y + z * restDirection.z;
   let angle = 2 * Math.atan2(about, w);

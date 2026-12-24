@@ -1,4 +1,5 @@
 import {
+  IRON_VEIL_GAMEPLAY,
   MAP01_GAMEPLAY,
   MAX_PLAYERS_PER_ROOM,
   PROTOCOL_VERSION,
@@ -19,6 +20,7 @@ const log = createLogger("server");
 const MAPS: Record<string, GameplayMap> = {
   [MAP01_GAMEPLAY.id]: MAP01_GAMEPLAY,
   [TRAINING_GAMEPLAY.id]: TRAINING_GAMEPLAY,
+  [IRON_VEIL_GAMEPLAY.id]: IRON_VEIL_GAMEPLAY,
 };
 
 /** Periodic one-line health report. Deliberately not per tick. */

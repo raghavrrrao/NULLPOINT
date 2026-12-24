@@ -1,0 +1,17 @@
+{
+  "solid": true,
+  "min": [
+    -0.6,
+    0,
+    -0.6
+  ],
+  "max": [
+    0.6,
+    1,
+    0.6
+  ],
+  "triangles": 1056,
+  "materials": [
+    "painted"
+  ]
+}

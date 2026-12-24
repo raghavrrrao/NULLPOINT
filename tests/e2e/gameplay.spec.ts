@@ -2,6 +2,7 @@ import { CAMERA_CONFIG } from "../../packages/shared/src/constants/camera.ts";
 
 import { expect, test } from "@playwright/test";
 
+import { PLAYER_CONFIG } from "../../packages/shared/src/index.ts";
 import {
   ConsoleWatcher,
   applyMouseDelta,
@@ -139,10 +140,19 @@ test.describe("movement", () => {
 
     // Compare terminal speeds while the keys are held. Comparing distance over a
     // frame count is unreliable: a frame is not a fixed amount of simulated time.
+    // The state is not enough to wait for: it says SPRINT from 6.3 m/s, one tick short of the 6.5 below.
     await page.keyboard.down("w");
-    const running = await expectEventually(page, "run speed reached", (s) => s.movementState === "RUN");
+    const running = await expectEventually(
+      page,
+      "run speed reached",
+      (s) => s.movementState === "RUN" && s.speed > PLAYER_CONFIG.runSpeed - 0.05,
+    );
     await page.keyboard.down("Shift");
-    const sprinting = await expectEventually(page, "sprint speed reached", (s) => s.movementState === "SPRINT");
+    const sprinting = await expectEventually(
+      page,
+      "sprint speed reached",
+      (s) => s.movementState === "SPRINT" && s.speed > PLAYER_CONFIG.sprintSpeed - 0.05,
+    );
     await page.keyboard.up("Shift");
     await page.keyboard.up("w");
 

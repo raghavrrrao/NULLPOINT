@@ -297,8 +297,9 @@ describe("session resumption (§3.1)", () => {
         "the watcher saw neither a leave nor a join",
       );
 
-      // And movement resumes, numbered from 1.
-      const moved = await drive(h, back.client, Button.Forward, 30);
+      // And movement resumes, numbered from 1. Back the way they came: ahead,
+      // the cover they ran toward leaves less than a metre.
+      const moved = await drive(h, back.client, Button.Back, 30);
       assert.equal(moved.ackInputSequence, 30);
       assert.ok(distance(positionOf(moved, welcome.playerId), here) > 1, "the resumed player moves again");
     });

@@ -12,7 +12,6 @@ import type * as THREE from "three";
 
 import type { CharacterAsset } from "../character/CharacterAsset.ts";
 import { BloodEffects } from "../combat/BloodEffects.ts";
-import { ImpactEffects } from "../combat/ImpactEffects.ts";
 import type { WeaponSystem } from "../combat/WeaponSystem.ts";
 import type { Player } from "../entities/Player.ts";
 import { RemotePlayer } from "../entities/RemotePlayer.ts";
@@ -83,8 +82,6 @@ export class NetworkPlay implements NetworkListener {
   private readonly playback = { interpolate: 0, extrapolate: 0, hold: 0 };
   private readonly combat: NetworkCombat;
   private readonly rayHit = PhysicsWorld.createRayHit();
-  /** Other players' tracers and impacts. */
-  private readonly remoteEffects = new ImpactEffects();
   /** Everyone's hits, the local player's included. */
   private readonly blood = new BloodEffects();
 
@@ -96,7 +93,7 @@ export class NetworkPlay implements NetworkListener {
     this.prediction = new LocalPrediction(this.simulation);
     this.netgraph = new Netgraph(options.netgraph);
     this.banner = new ConnectionBanner(options.banner);
-    options.scene.add(this.remoteEffects.group, this.blood.group);
+    options.scene.add(this.blood.group);
     this.combat = new NetworkCombat({
       session: options.session,
       physics: options.physics,
@@ -107,7 +104,7 @@ export class NetworkPlay implements NetworkListener {
       health: new HealthHud(options.hud.health),
       damage: new DamageIndicator(options.hud.damage, document),
       death: new DeathOverlay(options.hud.death),
-      effects: this.remoteEffects,
+      effects: options.weapon.effects,
       blood: this.blood,
       remotes: this.remotes,
     });
@@ -177,7 +174,6 @@ export class NetworkPlay implements NetworkListener {
       else this.playback.hold += 1;
     }
     this.combat.frame(dt, time, cameraYaw);
-    this.remoteEffects.update(dt);
     this.blood.update(dt);
 
     const net = this.session.diagnostics();
@@ -214,6 +210,7 @@ export class NetworkPlay implements NetworkListener {
     const remote = new RemotePlayer(
       playerId,
       displayName,
+      this.options.weapon.flashes,
       (from, direction, distance) =>
         physics.castRay(from, direction, distance, this.rayHit, player.characterCollider)?.distance ?? distance,
     );
@@ -296,8 +293,6 @@ export class NetworkPlay implements NetworkListener {
     window.removeEventListener("keydown", this.onKey);
     this.session.stop();
     this.clearRemotes();
-    this.remoteEffects.group.removeFromParent();
-    this.remoteEffects.dispose();
     this.blood.group.removeFromParent();
     this.blood.dispose();
   }

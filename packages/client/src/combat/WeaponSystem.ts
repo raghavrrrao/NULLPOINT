@@ -26,9 +26,10 @@ import {
 
 import { GameSound, type AudioSystem } from "../audio/AudioSystem.ts";
 import { PhysicsWorld, type RayHit } from "../physics/PhysicsWorld.ts";
+import type { SurfaceMap } from "../world/SurfaceMap.ts";
 import type { DamageableRegistry } from "./DamageableRegistry.ts";
 import { ImpactEffects } from "./ImpactEffects.ts";
-import { MuzzleFlash } from "./MuzzleFlash.ts";
+import { MuzzleFlashes, type MuzzleFlash } from "./MuzzleFlash.ts";
 import { createRifleModel, type RifleModel } from "./RifleModel.ts";
 
 /** What the most recent shot did. Drives the HUD and the debug readout. */
@@ -48,6 +49,8 @@ export interface WeaponSystemOptions {
   /** Collider to ignore when tracing — the shooter's own capsule. */
   readonly ignoreCollider: RAPIER.Collider;
   readonly definition?: WeaponDefinition;
+  /** The map's, for what a shot does to it. */
+  readonly surfaces?: SurfaceMap;
   /** Seed for spread and recoil variation. Fixed so runs are reproducible. */
   readonly seed?: number;
   /**
@@ -56,6 +59,9 @@ export interface WeaponSystemOptions {
    */
   readonly runtime?: WeaponRuntime;
 }
+
+/** Longer than the server takes to answer for a shot, seconds. */
+const MARK_DELAY_SECONDS = 1;
 
 /**
  * Resolves firing: input in, hitscan and feedback out.
@@ -79,6 +85,8 @@ export class WeaponSystem {
   private readonly model: RifleModel;
   private readonly muzzleFlash: MuzzleFlash;
   readonly effects: ImpactEffects;
+  /** Everyone's. */
+  readonly flashes = new MuzzleFlashes();
 
   private readonly random: Random;
 
@@ -138,10 +146,9 @@ export class WeaponSystem {
     this.model = createRifleModel();
     options.attachTo.add(this.model.root);
 
-    this.muzzleFlash = new MuzzleFlash();
-    this.model.muzzle.add(this.muzzleFlash.object);
+    this.muzzleFlash = this.flashes.add(this.model.muzzle);
 
-    this.effects = new ImpactEffects();
+    this.effects = new ImpactEffects(options.surfaces);
   }
 
   /** Hand targets on the weapon, for the character's arm IK. */
@@ -226,19 +233,30 @@ export class WeaponSystem {
    * Draws one predicted shot in networked play: flash, kick, recoil, sound, and
    * a tracer from the rifle to where the shot is predicted to stop. Whether it
    * hit anyone is the server's to say, so nothing is damaged and no marker
-   * shows; `impactNormal` marks the map where it struck, `null` for none.
+   * shows.
+   *
+   * Nothing here outlasts a moment: the mark is {@link markShot}'s.
+   *
+   * @param struckMap Whether it is predicted to be the map that stops it.
    */
-  presentShot(end: Readonly<Vec3>, impactNormal: Readonly<Vec3> | null): void {
+  presentShot(end: Readonly<Vec3>, struckMap: boolean): void {
     this.model.muzzle.getWorldPosition(this.muzzleWorld);
     this.fireFeedback();
     this.effects.spawnTracer(this.muzzleWorld, end);
-    if (impactNormal !== null) this.effects.spawnImpact(end, impactNormal, false);
-    this.lastShot.hit = impactNormal !== null;
+    if (struckMap) this.effects.showImpact(end, this.muzzleWorld);
+    this.lastShot.hit = struckMap;
     this.lastShot.onTarget = false;
     this.lastShot.targetId = "";
     this.lastShot.damage = 0;
     this.lastShot.killed = false;
     this.lastShot.distance = Math.hypot(end.x - this.muzzleWorld.x, end.y - this.muzzleWorld.y, end.z - this.muzzleWorld.z);
+  }
+
+  /** Marks the map where the server says one of the player's shots struck it. */
+  markShot(end: Readonly<Vec3>): void {
+    // It came from where the latest was drawn from, or very near. One that was never drawn: from here.
+    if (this.sinceShot > MARK_DELAY_SECONDS) this.model.muzzle.getWorldPosition(this.muzzleWorld);
+    this.effects.mark(end, this.muzzleWorld);
   }
 
   private fireFeedback(): void {
@@ -357,7 +375,8 @@ export class WeaponSystem {
     const onTarget = damageable !== null && damageable.isAlive;
 
     this.effects.spawnTracer(this.muzzleWorld, hit.point);
-    this.effects.spawnImpact(hit.point, hit.normal, onTarget);
+    if (onTarget) this.effects.strikeTarget(hit.point, hit.normal);
+    else this.effects.strikeMap(hit.point, this.muzzleWorld);
 
     if (damageable === null) return;
 
@@ -437,7 +456,7 @@ export class WeaponSystem {
   dispose(): void {
     this.model.root.removeFromParent();
     this.model.dispose();
-    this.muzzleFlash.dispose();
+    this.flashes.dispose();
     this.effects.dispose();
   }
 }

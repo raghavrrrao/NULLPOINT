@@ -61,6 +61,31 @@ async function walkNorth(page: Page, count: number): Promise<number> {
   return Math.max(...samples.map((s) => s.position.y));
 }
 
+/**
+ * Runs north from `at` with `keys` held until on the deck, or for `maxFrames`,
+ * and reports the highest point seen.
+ *
+ * Stops on arrival: the player is there within 35 frames, and what follows is
+ * only time spent pushing against the railing — on a software renderer, half of
+ * the test's time limit.
+ */
+async function climbToDeck(page: Page, at: [number, number, number], keys: string[], maxFrames: number): Promise<number> {
+  await teleport(page, at[0], at[1], at[2]);
+  await frames(page, 25);
+  await faceNorth(page);
+  for (const key of keys) await page.keyboard.down(key);
+  let highest = -Infinity;
+  for (let i = 0; i < maxFrames && highest <= MAP01_METRICS.deckHeight - 0.2; i += CLIMB_STRETCH) {
+    const samples = await recordFrames(page, CLIMB_STRETCH);
+    highest = Math.max(highest, ...samples.map((s) => s.position.y));
+  }
+  for (const key of keys) await page.keyboard.up(key);
+  return highest;
+}
+
+/** Frames recorded between two looks at whether the climb is done. */
+const CLIMB_STRETCH = 10;
+
 test.describe("map 01 loads", () => {
   test("is the game default and loads without errors", async ({ page }) => {
     const watcher = new ConsoleWatcher(page);
@@ -143,23 +168,11 @@ test.describe("map 01 traversal", () => {
     await startGame(page, MAP);
     await engagePointerLock(page);
 
-    await teleport(page, 13, 0.6, 2);
-    await frames(page, 25);
-    expect(await walkNorth(page, 130), "walking should reach the deck").toBeGreaterThan(
+    expect(await climbToDeck(page, [13, 0.6, 2], ["w"], 130), "walking should reach the deck").toBeGreaterThan(
       MAP01_METRICS.deckHeight - 0.2,
     );
-
-    await teleport(page, 13, 0.6, 3);
-    await frames(page, 25);
-    await faceNorth(page);
-    await page.keyboard.down("Shift");
-    await page.keyboard.down("w");
-    const samples = await recordFrames(page, 130);
-    await page.keyboard.up("w");
-    await page.keyboard.up("Shift");
-
     expect(
-      Math.max(...samples.map((s) => s.position.y)),
+      await climbToDeck(page, [13, 0.6, 3], ["Shift", "w"], 130),
       "sprinting should reach the deck too",
     ).toBeGreaterThan(MAP01_METRICS.deckHeight - 0.2);
   });
@@ -262,23 +275,34 @@ test.describe("map 01 camera", () => {
     const watcher = new ConsoleWatcher(page);
     await startGame(page, MAP);
 
-    // North along the east route wall, whose face is at x = 16.2: close enough
+    // North along the east route wall, whose face is at x = 16.3: close enough
     // that the 0.55 m shoulder offset reaches into it. Starting far enough north
     // that the entry cover (z ≥ 12.9) is beyond the boom's reach behind.
-    const samples = await route(page, [15.7, 0.6, 8.5], ["w"], 60);
+    const walk = await route(page, [15.8, 0.6, 8.5], ["w"], 60);
+    // North of z = 0 the stairs close in on the wall's end and there is no room
+    // for the boom. How far 60 frames go depends on the renderer: to there and
+    // beyond, on a slow one. `tests/integration/map01Slit.test.ts` has that passage.
+    const samples = walk.filter((s) => s.position.z > 0);
     const first = samples[0];
     const last = samples.at(-1);
     expect(first !== undefined && last !== undefined).toBe(true);
     if (first === undefined || last === undefined) return;
-    expect(first.position.z - last.position.z, "the route was walked").toBeGreaterThan(2);
-    expect(Math.min(...samples.map((s) => s.position.x)), "hugging the wall").toBeGreaterThan(15.5);
+    expect(first.position.z - last.position.z, "the route was walked").toBeGreaterThan(3);
+    expect(Math.min(...samples.map((s) => s.position.x)), "hugging the wall").toBeGreaterThan(15.6);
 
     // Regression: the boom started at the shoulder point unchecked. Inside the
     // wall, the boom sweep found no room at all, and the camera sat in the
     // character's head — and in the wall — for the whole walk.
     expect(Math.min(...samples.map((s) => s.cameraBoom)), "nothing is behind, so no compression").toBeGreaterThan(3.0);
     expect(Math.max(...samples.map((s) => s.cameraOffAim)), "and no tilt").toBeLessThan(0.001);
-    expect(Math.max(...samples.map((s) => s.cameraPosition[0])), "camera stays this side of the wall").toBeLessThan(16.2);
+    // For as long as the wall is there: it ends at z = -2, and a player who walks
+    // on has the camera swing out over the open floor behind its end.
+    const besideWall = walk.filter((s) => s.cameraPosition[2] > -2);
+    expect(Math.max(...besideWall.map((s) => s.cameraPosition[0])), "camera stays this side of the wall").toBeLessThan(16.3);
+    // For the whole walk, the passage and beyond included.
+    expect(Math.min(...walk.map((s) => clearance(s.cameraPosition))), "camera clear of every surface, m").toBeGreaterThan(
+      CAMERA_CONFIG.near,
+    );
     expect(watcher.errors).toEqual([]);
   });
 
@@ -352,6 +376,9 @@ test.describe("map 01 camera", () => {
   });
 });
 
+/** Ample for the moving target to cross (0.7 s of its 7 s cycle), at 60 frames a second. */
+const MOVER_PASSES_FRAMES = 90;
+
 test.describe("map 01 combat", () => {
   test("targets can be engaged at short and long range", async ({ page }) => {
     await startGame(page, MAP);
@@ -370,10 +397,14 @@ test.describe("map 01 combat", () => {
       const before = findTarget(await snapshot(page), id);
       await page.mouse.down({ button: "right" });
       await aimAt(page, before.position.x, before.position.y, before.position.z);
-      expect(
-        (await snapshot(page)).aimTargetId,
+      // M01_MOVER slides across the line to the far target, and covers it for a
+      // tenth of its cycle. A player waits for it to pass, and so does this.
+      await expectEventually(
+        page,
         `${id} should be visible from (${from.x}, ${from.z})`,
-      ).toBe(id);
+        (s) => s.aimTargetId === id,
+        MOVER_PASSES_FRAMES,
+      );
 
       await page.mouse.down({ button: "left" });
       await frames(page, 8);

@@ -11,7 +11,7 @@ import {
 import * as THREE from "three";
 
 import { createAudioSystem, type AudioSystem } from "../audio/AudioSystem.ts";
-import { loadCharacterAsset, type CharacterAsset } from "../character/CharacterAsset.ts";
+import { CharacterLibrary, type CharacterAsset } from "../character/CharacterAsset.ts";
 import { CombatBot } from "../entities/CombatBot.ts";
 import { PlayerCombatant, PLAYER_COMBAT_DEFAULTS } from "../entities/PlayerCombatant.ts";
 import { DamageableRegistry } from "../combat/DamageableRegistry.ts";
@@ -30,11 +30,15 @@ import { Renderer } from "../render/Renderer.ts";
 import { CharacterFade } from "../render/CharacterFade.ts";
 import { HitboxView } from "../render/HitboxView.ts";
 import { createSceneEnvironment, type SceneEnvironment } from "../render/SceneEnvironment.ts";
+import { createSky, type Sky } from "../render/sky.ts";
 import { ThirdPersonCamera } from "../render/ThirdPersonCamera.ts";
 import { DebugHud } from "../ui/DebugHud.ts";
 import { LookSettingsPanel } from "../ui/LookSettingsPanel.ts";
 import { LookSettingsStore, type SettingsStorage } from "../settings/lookSettings.ts";
 import { Arena } from "../world/Arena.ts";
+import { loadMapModels } from "../world/mapModels.ts";
+import { loadMapTextures } from "../world/mapTextures.ts";
+import { MaterialLibrary } from "../world/MaterialLibrary.ts";
 import type { MapDefinition, SpawnPoint } from "../map/types.ts";
 import type { NetworkSession } from "../net/NetworkSession.ts";
 import { WeaponPrediction } from "../net/WeaponPrediction.ts";
@@ -81,6 +85,7 @@ export class Game {
   private readonly elements: GameElements;
   private readonly renderer: Renderer;
   private readonly environment: SceneEnvironment;
+  private readonly sky: Sky | null;
   private readonly physics: PhysicsWorld;
   private readonly arena: Arena;
   private readonly player: Player;
@@ -97,6 +102,7 @@ export class Game {
   private readonly bots: readonly CombatBot[];
   private readonly audio: AudioSystem;
   private readonly weapon: WeaponSystem;
+  private readonly characters: CharacterLibrary;
   private readonly characterFade: CharacterFade;
   private readonly combatHud: CombatHud;
   private readonly cameraWorldPosition = new THREE.Vector3();
@@ -116,12 +122,16 @@ export class Game {
   private constructor(
     elements: GameElements,
     physics: PhysicsWorld,
+    characters: CharacterLibrary,
     asset: CharacterAsset,
     loaded: MapDefinition,
+    models: ReadonlyMap<string, THREE.Object3D>,
+    materials: MaterialLibrary,
     session: NetworkSession | null,
   ) {
     this.elements = elements;
     this.physics = physics;
+    this.characters = characters;
     this.characterSource = asset.source === "placeholder" ? "PLACEHOLDER (procedural)" : "GLB";
     // Training targets and bots are client-side combat sandbox entities: the
     // client deciding their hits is fine alone and wrong in a match, so
@@ -138,7 +148,14 @@ export class Game {
 
     this.renderer = new Renderer(elements.container);
     this.environment = createSceneEnvironment(map.lighting);
-    this.arena = new Arena(physics, this.damageables, map);
+    const { sky, keyDirection } = map.lighting;
+    this.sky = sky === undefined ? null : createSky(this.renderer.renderer, sky, keyDirection);
+    if (sky !== undefined && this.sky !== null) {
+      this.environment.scene.background = this.sky.background;
+      this.environment.scene.environment = this.sky.environment;
+      this.environment.scene.environmentIntensity = sky.intensity;
+    }
+    this.arena = new Arena(physics, this.damageables, map, models, materials);
     this.environment.scene.add(this.arena.group);
 
     this.player = new Player(physics, asset, vec3(spawn.position.x, spawn.position.y, spawn.position.z));
@@ -164,11 +181,12 @@ export class Game {
       // movement, rotation and animation without any per-frame bookkeeping.
       attachTo: this.player.weaponAttachment,
       ignoreCollider: this.player.characterCollider,
+      surfaces: this.arena.surfaces,
       ...(prediction === null ? {} : { runtime: prediction.runtime }),
     });
     // Impact marks and tracers are world-space, so they hang off the scene
     // rather than the weapon — otherwise they would follow the gun around.
-    this.environment.scene.add(this.weapon.effectsGroup);
+    this.environment.scene.add(this.weapon.effectsGroup, this.weapon.flashes.group);
     // The arms are solved onto these, so the grip is correct by construction.
     this.player.setWeaponGrips(this.weapon.grips);
     // Now that the rifle is in the character's hands: both fade together.
@@ -230,7 +248,7 @@ export class Game {
             scene: this.environment.scene,
             player: this.player,
             aimSpeedMultiplier: this.weapon.definition.aimMoveSpeedMultiplier,
-            loadAsset: loadCharacterAsset,
+            loadAsset: () => characters.create(),
             onSpawn: (position, yaw) => {
               this.camera.turnBy(wrapAngle(yaw - this.camera.yaw));
               this.camera.snapTo(position.x, position.y, position.z, CAMERA_CONFIG.pivotHeight);
@@ -276,8 +294,15 @@ export class Game {
    */
   static async create(elements: GameElements, map: MapDefinition, session: NetworkSession | null = null): Promise<Game> {
     const physics = await PhysicsWorld.create();
-    const asset = await loadCharacterAsset();
-    const game = new Game(elements, physics, asset, map, session);
+    const characters = new CharacterLibrary();
+    const [asset, models] = await Promise.all([characters.create(), loadMapModels(map.placements)]);
+    const materials = new MaterialLibrary(await loadMapTextures(map, models));
+    const game = new Game(elements, physics, characters, asset, map, models, materials, session);
+    // Other players look unlike the local one to the shaders, and join later.
+    const others = await characters.sharedModel();
+    if (others !== null) game.environment.scene.add(others);
+    game.renderer.prepare(game.environment.scene);
+    others?.removeFromParent();
     log.info(`game ready on map ${map.id} (${map.name})${session === null ? "" : ", networked"}`);
     return game;
   }
@@ -438,6 +463,8 @@ export class Game {
     this.arena.update(dt);
     for (const bot of this.bots) bot.render(dt);
     this.net?.frame(dt, performance.now(), this.camera.viewYaw);
+    // Everyone is posed: the flashes go where the rifles now are.
+    this.weapon.flashes.place();
     this.placeHitboxes();
 
     const p = this.player.object.position;
@@ -525,8 +552,10 @@ export class Game {
     this.audio.dispose();
     this.net?.dispose();
     this.player.dispose();
+    this.characters.dispose();
     this.hitboxes.dispose();
     this.arena.dispose();
+    this.sky?.dispose();
     this.renderer.dispose();
     this.physics.dispose();
   }

@@ -6,9 +6,9 @@ animations, audio, fonts, icons and HDRIs.
 > **Binding rule (`CLAUDE.md` §8): the entry is added _before_ the asset is
 > committed. No entry, no commit.**
 
-**Current state: one third-party asset is in use** — the Quaternius base
-character (§4.1). The rifle, the arena and all weapon audio remain self-made
-placeholders — see §6.
+**Current state: two third-party sources are in use** — the Quaternius base
+character (§4.1) and five ambientCG surfaces (§4.2). The rifle, every map model and
+all weapon audio are self-made — see §6.
 
 ---
 
@@ -107,15 +107,18 @@ Copy this for each new asset.
 ### 4.2 Textures & materials
 
 Supplied with the Quaternius character above, same author, source and CC0
-license. Stored in `assets/source/textures/`.
+license. Stored in `assets/source/textures/`, unmodified.
+
+The game loads the first five at 1024 × 1024, half their size: `npm run assets` makes those copies in
+`assets/build/textures/`. The eye textures are used as supplied.
 
 | File | Used for |
 | ---- | -------- |
 | `T_Superhero_Male_Dark.png` | Body base colour |
 | `T_Superhero_Male_Normal.png` | Body normal map |
 | `T_Superhero_Male_Roughness.png` | Body roughness/metalness |
-| `T_Hair_1_BaseColor.png` | Hair base colour |
-| `T_Hair_1_Normal.png` | Hair normal map |
+| `T_Hair_1_BaseColor.png` | Hair base colour: on this character, the eyebrows only |
+| `T_Hair_1_Normal.png` | Hair normal map: the same |
 | `T_Eye_Brown.png` | Eye base colour |
 | `T_Eye_Normal.png` | Eye normal map |
 
@@ -123,6 +126,28 @@ Also present but **not referenced** by this character, so not bundled:
 `T_Hair_2_*`, `T_Superhero_Female_Normal.png`, `T_Superhero_Male_Ligh.png`, and
 the `Normals Unity - Godot/` directory (normal maps in other engines'
 conventions).
+
+#### Map surfaces (ambientCG)
+
+Used on IRON VEIL. Each folder holds three of the download's 1024 × 1024 pictures, unmodified but
+renamed: `Color` to `colour.jpg`, `NormalGL` to `normal.jpg`, `Roughness` to `roughness.jpg`.
+
+| File(s) | Asset | Source URL | Used for |
+| ------- | ----- | ---------- | -------- |
+| `assets/source/textures/materials/asphalt/` | Asphalt 031 | https://ambientcg.com/a/Asphalt031 | The yard |
+| `assets/source/textures/materials/concrete-floor/` | Concrete 036 | https://ambientcg.com/a/Concrete036 | The dock, its ramp and the warehouse floor |
+| `assets/source/textures/materials/concrete/` | Concrete 042 A | https://ambientcg.com/a/Concrete042A | Walls, blocks and steps |
+| `assets/source/textures/materials/painted-steel/` | Painted Metal 012 | https://ambientcg.com/a/PaintedMetal012 | Containers, doors and machines, coloured per model |
+| `assets/source/textures/materials/sheet-steel/` | Concrete 046 | https://ambientcg.com/a/Concrete046 | Faded sheet steel on large walls and roofs: a smooth, even surface, coloured per model |
+
+| Field | Value |
+| ----- | ----- |
+| Type | Texture |
+| Author | ambientCG (Lennart Demes) |
+| License | Creative Commons Zero v1.0 Universal (CC0) |
+| License copy | `assets/source/licenses/ambientcg.txt` |
+| Attribution required | No — CC0. Credited here voluntarily. |
+| Date acquired | 2026-12-24 |
 
 ### 4.3 Animations
 
@@ -167,6 +192,7 @@ completeness, not obligation.
 | Locomotion pose library | `packages/client/src/character/clips.ts` | Written by hand; retargeted per rig by `retarget.ts` | 2026-08-10 |
 | Training bot placeholder | `packages/client/src/entities/CombatBot.ts` | Written by hand (Three.js primitives) | 2026-08-10 |
 | Grey-box arena | `packages/client/src/world/arenaLayout.ts` | Written by hand (Three.js primitives) | 2026-08-10 |
+| Wooden crate | `assets/source/models/crate/` (`build.py` makes `model.glb`) | Script written for this project, run in Blender 5.2 | 2026-12-23 |
 | Placeholder assault rifle | `packages/client/src/combat/RifleModel.ts` | Written by hand (Three.js primitives) | 2026-08-10 |
 | Training range and targets | `packages/client/src/world/trainingRange.ts`, `TrainingTarget.ts` | Written by hand (Three.js primitives) | 2026-08-10 |
 | Muzzle flash glow texture | `packages/client/src/combat/MuzzleFlash.ts` | Generated at runtime on a 64 px canvas | 2026-08-10 |
@@ -212,7 +238,7 @@ visible nose wedge so facing is readable, driven by hand-authored
 
 What a replacement has to provide is listed in `PROJECT_STATUS.md`, Phase 8.
 
-`loadCharacterAsset()` normalises any rig to `PLAYER_CONFIG.standHeight`, matches
+`CharacterLibrary` normalises any rig to `PLAYER_CONFIG.standHeight`, matches
 clip names case-insensitively against the usual Mixamo/Quaternius spellings, and
 warns about (rather than breaks on) any locomotion state the asset lacks.
 
@@ -222,7 +248,7 @@ Same reason and same rule. No weapon model with a verifiable licence is in the
 repository, and the Phase 2 brief forbids stalling the phase on asset
 acquisition or bypassing any download gate to obtain one.
 
-`RifleModel.ts` builds a low-poly rifle from eight boxes plus an empty at the
+`RifleModel.ts` builds a low-poly rifle from eight boxes, merged into one mesh, plus an empty at the
 barrel tip. The amber magazine matches the character's placeholder accents, so
 it reads as temporary at a glance.
 

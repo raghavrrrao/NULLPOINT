@@ -46,7 +46,6 @@ const REPORTS_PER_COMMAND = 4;
 
 export type CombatRecipients =
   | { readonly kind: "all" }
-  | { readonly kind: "allBut"; readonly playerId: number }
   | { readonly kind: "only"; readonly playerId: number };
 
 export interface OutgoingCombatEvent {
@@ -59,8 +58,6 @@ export function deliversTo(to: CombatRecipients, playerId: number): boolean {
   switch (to.kind) {
     case "all":
       return true;
-    case "allBut":
-      return playerId !== to.playerId;
     case "only":
       return playerId === to.playerId;
   }
@@ -300,7 +297,8 @@ export class CombatSystem {
 
     for (const { shot, result } of resolved) {
       this.outbox.push({
-        to: { kind: "allBut", playerId: shot.shooterId },
+        // The shooter as well: only this says where their shot really stopped.
+        to: { kind: "all" },
         event: {
           kind: CombatEventKind.Shot,
           shooterId: shot.shooterId,

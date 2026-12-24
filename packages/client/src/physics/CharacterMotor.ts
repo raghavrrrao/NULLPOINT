@@ -16,6 +16,7 @@ import {
 import type { PhysicsWorld } from "./PhysicsWorld.ts";
 
 const UP = { x: 0, y: 1, z: 0 };
+const DOWN = { x: 0, y: -1, z: 0 };
 
 /**
  * The local character's simulation: its state, its Rapier capsule and the
@@ -70,6 +71,10 @@ export class CharacterMotor implements CharacterPhysics {
 
   sweepUpBlocked(origin: Readonly<Vec3>, radius: number, distance: number): boolean {
     return this.physics.sweepSphere(origin, UP, radius, distance, this.collider) !== null;
+  }
+
+  sweepDown(origin: Readonly<Vec3>, radius: number, distance: number): number | null {
+    return this.physics.sweepSphere(origin, DOWN, radius, distance, this.collider)?.distance ?? null;
   }
 
   moveCapsule(requested: Readonly<Vec3>, applied: Vec3): boolean {

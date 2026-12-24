@@ -27,6 +27,9 @@ export interface GameSnapshot {
   cameraPosition: [number, number, number];
   fps: number;
   drawCalls: number;
+  /** Held on the GPU by three.js. */
+  geometries: number;
+  textures: number;
   characterSource: string;
   standHeight: number;
   /** Rendered character height, metres. */
@@ -46,6 +49,16 @@ export interface GameSnapshot {
   muzzleFlashVisible: boolean;
   muzzleFlashCount: number;
   effectCount: number;
+  /** What rounds have done to the map: marks stay, the rest is in the air. */
+  impacts: {
+    marks: number;
+    mostMarks: number;
+    sparks: number;
+    chips: number;
+    puffs: number;
+    lastMark: { point: number[]; normal: number[] } | null;
+    lastKind: "metal" | "concrete" | "wood" | null;
+  };
   aimTargetId: string;
   lastShot: {
     hit: boolean;
@@ -70,6 +83,8 @@ export interface GameSnapshot {
   // --- Map (Phase 4) ---
   mapId: string;
   mapName: string;
+  /** Collision boxes drawn as a model instead. */
+  dressedBoxes: string[];
   mapBounds: { x: [number, number]; z: [number, number] };
   spawnId: string;
   spawnCount: number;

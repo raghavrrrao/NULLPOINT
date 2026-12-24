@@ -9,8 +9,9 @@ import { FootGrounding } from "../../packages/client/src/character/footGrounding
 import { buildHumanoidRig } from "../../packages/client/src/character/humanoidRig.ts";
 import { QUATERNIUS_BONE_MAP, QUATERNIUS_RIG } from "../../packages/client/src/character/quaterniusSkeleton.ts";
 import { BoneName, createHumanoidRig, normalizeToHeight, type HumanoidRig } from "../../packages/client/src/character/rig.ts";
+import { prepareModel } from "../../packages/client/src/character/sharedModel.ts";
 import { WeaponPose } from "../../packages/client/src/character/weaponPose.ts";
-import { createRifleModel, type RifleModel } from "../../packages/client/src/combat/RifleModel.ts";
+import { RIFLE_PARTS, createRifleModel, type RifleModel } from "../../packages/client/src/combat/RifleModel.ts";
 
 /**
  * The game's characters holding the game's rifle, posed without a browser.
@@ -165,12 +166,16 @@ export class Figure {
     return middle.divideScalar(count);
   }
 
-  /** A part of the rifle, as a box in its own frame with its world transform. */
+  /** A part of the rifle, as a box in the rifle's frame, measured from the vertices drawn for it. */
   riflePart(name: string): RiflePart {
-    const mesh = this.rifle.root.getObjectByName(name);
-    if (!(mesh instanceof THREE.Mesh)) throw new Error(`the rifle has no ${name}`);
-    mesh.geometry.computeBoundingBox();
-    return new RiflePart(mesh.geometry.boundingBox ?? new THREE.Box3(), mesh.matrixWorld);
+    const mesh = this.rifle.root.getObjectByName("rifle-body");
+    const index = RIFLE_PARTS.findIndex((part) => part.name === name);
+    if (!(mesh instanceof THREE.Mesh) || index < 0) throw new Error(`the rifle has no ${name}`);
+    const position: THREE.BufferAttribute = mesh.geometry.getAttribute("position");
+    const count = position.count / RIFLE_PARTS.length;
+    const box = new THREE.Box3();
+    for (let i = index * count; i < (index + 1) * count; i++) box.expandByPoint(new THREE.Vector3().fromBufferAttribute(position, i));
+    return new RiflePart(box, mesh.matrixWorld);
   }
 
   private intoBone(name: BoneName, direction: THREE.Vector3): THREE.Vector3 {
@@ -218,6 +223,7 @@ const FRONT = new THREE.Vector3(0, 0, -1);
 export async function loadShippedFigure(): Promise<Figure> {
   setLogLevel(LogLevel.Error);
   const gltf = await new GLTFLoader().parseAsync(readModel(), "");
+  prepareModel(gltf.scene);
   const built = buildHumanoidRig(gltf.scene, QUATERNIUS_BONE_MAP, QUATERNIUS_RIG);
   if (built === null) throw new Error("the skeleton could not be mapped");
   return new Figure(built.rig);

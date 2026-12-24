@@ -1,0 +1,6 @@
+{
+  "solid": true,
+  "size": [1.8, 2.2, 0.9],
+  "maxTriangles": 900,
+  "thirdParty": false
+}

@@ -26,6 +26,10 @@ import {
  * frame whose step is wildly larger than its neighbours'.
  */
 
+// Read from the game's own state, not from the picture: a smaller one is drawn
+// sooner on the software renderer, and gives more frames to look at.
+test.use({ viewport: { width: 640, height: 360 } });
+
 const OPEN_GROUND = { x: 0, y: 0.6, z: 6 };
 
 /**
@@ -193,7 +197,9 @@ test.describe("unlimited horizontal rotation", () => {
     }
   });
 
-  test("rotates continuously while walking, sprinting, crouching and airborne", async ({ page }) => {
+  // Two tests, not one: together they draw some 300 frames, which on a software
+  // renderer comes close to a single test's time limit.
+  test("rotates continuously while running and sprinting", async ({ page }) => {
     const watcher = new ConsoleWatcher(page);
     await ready(page);
 
@@ -206,7 +212,13 @@ test.describe("unlimited horizontal rotation", () => {
     expect(worstDeviation(await drag(page, 60, px(0.0308))), "while sprinting").toBeLessThan(0.05);
     await page.keyboard.up("Shift");
     await page.keyboard.up("w");
-    await frames(page, 20);
+
+    expect(watcher.errors).toEqual([]);
+  });
+
+  test("rotates continuously while crouched and airborne", async ({ page }) => {
+    const watcher = new ConsoleWatcher(page);
+    await ready(page);
 
     await page.keyboard.down("Control");
     await expectEventually(page, "crouched", (s) => s.crouching, 200);
@@ -294,43 +306,45 @@ test.describe("weapon aim through rotation", () => {
     expect(worst.worstGrip, "hands must stay on the weapon").toBeLessThan(0.05);
   });
 
-  test("holds the weapon through rotation in every stance", async ({ page }) => {
+  /** Turns through 70 frames and checks that both hands stay on the weapon. */
+  async function sweep(page: Page, label: string): Promise<void> {
+    const worst = await page.evaluate(async (step) => {
+      const hook = (window as unknown as { __NULLPOINT__: { inspect(): GameSnapshot } }).__NULLPOINT__;
+      const canvas = document.querySelector("canvas");
+      if (canvas === null) throw new Error("no canvas");
+      let grip = 0;
+      for (let i = 0; i < 70; i++) {
+        canvas.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: step, movementY: 0 }));
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const s = hook.inspect();
+        grip = Math.max(grip, s.handGripError.right, s.handGripError.left);
+      }
+      return grip;
+    }, px(0.044));
+    expect(worst, label).toBeLessThan(0.08);
+  }
+
+  test("holds the weapon through rotation from the hip and aiming", async ({ page }) => {
     await ready(page);
-
-    const sweep = async (label: string): Promise<void> => {
-      const worst = await page.evaluate(async (step) => {
-        const hook = (window as unknown as { __NULLPOINT__: { inspect(): GameSnapshot } }).__NULLPOINT__;
-        const canvas = document.querySelector("canvas");
-        if (canvas === null) throw new Error("no canvas");
-        let grip = 0;
-        for (let i = 0; i < 70; i++) {
-          canvas.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: step, movementY: 0 }));
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-          const s = hook.inspect();
-          grip = Math.max(grip, s.handGripError.right, s.handGripError.left);
-        }
-        return grip;
-      }, px(0.044));
-      expect(worst, label).toBeLessThan(0.08);
-    };
-
-    await sweep("hip");
+    await sweep(page, "hip");
 
     await page.mouse.down({ button: "right" });
-    await sweep("aiming");
+    await sweep(page, "aiming");
     await page.mouse.up({ button: "right" });
-    await frames(page, 20);
+  });
 
+  test("holds the weapon through rotation crouched and sprinting", async ({ page }) => {
+    await ready(page);
     await page.keyboard.down("Control");
     await expectEventually(page, "crouched", (s) => s.crouching, 200);
-    await sweep("crouched");
+    await sweep(page, "crouched");
     await page.keyboard.up("Control");
     await frames(page, 25);
 
     await page.keyboard.down("Shift");
     await page.keyboard.down("w");
     await frames(page, 20);
-    await sweep("sprinting");
+    await sweep(page, "sprinting");
     await page.keyboard.up("Shift");
     await page.keyboard.up("w");
   });

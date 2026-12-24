@@ -1,0 +1,19 @@
+{
+  "solid": true,
+  "min": [
+    -2,
+    0,
+    -0.153
+  ],
+  "max": [
+    2,
+    4.5,
+    0.153
+  ],
+  "triangles": 520,
+  "materials": [
+    "lamp",
+    "painted-steel",
+    "sheet-steel"
+  ]
+}

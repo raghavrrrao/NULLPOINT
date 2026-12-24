@@ -44,8 +44,8 @@ const SPOTS = {
   corner: { x: 23.13, y: 0.05, z: 19.13 },
   /** Against the north face of the west pillar. */
   pillarBehind: { x: -3.6, y: 0.05, z: -1.17 },
-  /** Beside the east route wall, whose face is at x 16.2. */
-  wallAtRight: { x: 15.83, y: 0.05, z: 5 },
+  /** Beside the east route wall, whose face is at x 16.3. */
+  wallAtRight: { x: 15.93, y: 0.05, z: 5 },
   /** Against the north face of the entry band's 1 m cover. */
   lowCoverBehind: { x: 0, y: 0.05, z: 11.03 },
 } as const satisfies Record<string, Vec3>;

@@ -201,6 +201,8 @@ test.describe("firing", () => {
 
     // Impact and tracer pools are fixed size; sustained fire must not grow them.
     expect(peak.effectCount).toBeLessThanOrEqual(36);
+    // Marks stay on the wall, up to a limit of their own.
+    expect(peak.impacts.marks).toBeLessThanOrEqual(peak.impacts.mostMarks);
   });
 });
 

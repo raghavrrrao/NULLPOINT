@@ -36,12 +36,25 @@ export interface CharacterControllerSettings {
   readonly applyImpulsesToDynamicBodies: boolean;
 }
 
+/**
+ * How far above its resting height the capsule is carried through a tick of
+ * walking, m. See {@link moveOverGround}.
+ */
+const GROUND_CLEARANCE = 0.02;
+/** How far that tick presses back down, m: half the clearance, so it ends clear of the skin. */
+const GROUND_PRESS = 0.01;
+/** How far above the feet's own sphere the floor probe starts, so a capsule already in the floor still finds it, m. */
+const FLOOR_PROBE_RAISE = 0.3;
+/** How far below the feet the floor probe looks, m. Further down there is no floor to be clear of. */
+const FLOOR_PROBE_REACH = 0.2;
+
 /** Derived from `PLAYER_CONFIG`, so a tuning change reaches both sides at once. */
 export const CHARACTER_CONTROLLER: CharacterControllerSettings = {
   offset: PLAYER_CONFIG.colliderOffset,
   up: { x: 0, y: 1, z: 0 },
   autostep: {
-    maxHeight: PLAYER_CONFIG.stepHeight,
+    // Rapier measures a step from the capsule, which walks this much higher.
+    maxHeight: PLAYER_CONFIG.stepHeight - GROUND_CLEARANCE,
     minWidth: PLAYER_CONFIG.stepMinWidth,
     includeDynamicBodies: true,
   },
@@ -124,6 +137,11 @@ export interface CharacterPhysics {
   /** Sweeps a sphere straight up. True if it hits anything other than this character. */
   sweepUpBlocked(origin: Readonly<Vec3>, radius: number, distance: number): boolean;
   /**
+   * Sweeps a sphere straight down. Returns how far it travels before touching
+   * anything other than this character, or null if nothing is within `distance`.
+   */
+  sweepDown(origin: Readonly<Vec3>, radius: number, distance: number): number | null;
+  /**
    * Collide-and-slide `requested` from the capsule's current position. Writes the
    * displacement actually achieved into `applied` and returns whether the
    * character ended grounded.
@@ -132,21 +150,26 @@ export interface CharacterPhysics {
 }
 
 /**
- * Radius of the headroom probe as a fraction of the capsule's. Slightly smaller
- * so a character standing against a wall does not graze it.
+ * Radius of the headroom and floor probes as a fraction of the capsule's.
+ * Slightly smaller so a character standing against a wall does not graze it.
  */
-const HEADROOM_PROBE_SCALE = 0.92;
+const PROBE_SCALE = 0.92;
+
+/** Rise that a tick of walking may end in the air with, m: rounding, not a hop. */
+const WALK_RISE_TOLERANCE = 0.001;
 
 /** Scratch space for one character tick. One per character; never shared. */
 export interface CharacterTickScratch {
   readonly requested: Vec3;
+  /** What walking asks of the physics in place of `requested`. */
+  readonly press: Vec3;
   readonly applied: Vec3;
   readonly centre: Vec3;
   readonly probe: Vec3;
 }
 
 export function createCharacterTickScratch(): CharacterTickScratch {
-  return { requested: vec3(), applied: vec3(), centre: vec3(), probe: vec3() };
+  return { requested: vec3(), press: vec3(), applied: vec3(), centre: vec3(), probe: vec3() };
 }
 
 /**
@@ -168,7 +191,7 @@ export function hasHeadroomToStand(
   probe.x = feet.x;
   probe.y = feet.y + config.crouchHeight - config.radius;
   probe.z = feet.z;
-  return !physics.sweepUpBlocked(probe, config.radius * HEADROOM_PROBE_SCALE, gap);
+  return !physics.sweepUpBlocked(probe, config.radius * PROBE_SCALE, gap);
 }
 
 /**
@@ -189,6 +212,64 @@ export function resolveCrouch(
   state.crouching = wantsCrouch;
   physics.setCapsuleHalfHeight(characterHalfHeight(wantsCrouch, config));
   physics.placeCapsule(capsuleCentre(state.position, wantsCrouch, scratch.centre, config));
+}
+
+/** How far the capsule must rise to be `GROUND_CLEARANCE` above where it rests on the floor, m. */
+function groundLift(feet: Readonly<Vec3>, physics: CharacterPhysics, probe: Vec3, config: PlayerConfig): number {
+  const radius = config.radius * PROBE_SCALE;
+  probe.x = feet.x;
+  probe.y = feet.y + config.radius + FLOOR_PROBE_RAISE;
+  probe.z = feet.z;
+  const travel = physics.sweepDown(probe, radius, FLOOR_PROBE_RAISE + FLOOR_PROBE_REACH);
+  if (travel === null) return 0;
+  const gap = travel - FLOOR_PROBE_RAISE - (config.radius - radius);
+  return Math.max(0, config.colliderOffset + GROUND_CLEARANCE - gap);
+}
+
+/**
+ * Collides one tick of walking, whose `requested` is horizontal travel plus the
+ * push that holds the character to the ground.
+ *
+ * That push cannot simply be handed to Rapier. A capsule at rest is exactly its
+ * skin width from the floor, where the contact normals the controller gets for a
+ * slanted move are unreliable: it slides a few millimetres *into* the floor
+ * each tick, and once in a while reads the floor as a wall too steep to climb
+ * and discards the whole move. That stopped a run dead on an empty floor, for up
+ * to 100 ticks at a time. So the tick is solved from slightly above the floor,
+ * with only a light press, and the controller's own ground snap puts the
+ * capsule back.
+ *
+ * The clearance is measured, not assumed: a fixed lift ratchets the character
+ * up any wall it leans on, because the snap gives up when it touches the wall.
+ *
+ * Pure function of the state and the map, so prediction can replay it.
+ */
+function moveOverGround(
+  state: Readonly<CharacterSimState>,
+  physics: CharacterPhysics,
+  scratch: CharacterTickScratch,
+  config: PlayerConfig,
+): boolean {
+  const { requested, applied, press, centre, probe } = scratch;
+  const { x, y, z } = state.position;
+  press.x = requested.x;
+  press.z = requested.z;
+
+  const lift = groundLift(state.position, physics, probe, config);
+  probe.x = x;
+  probe.y = y + lift;
+  probe.z = z;
+  physics.placeCapsule(capsuleCentre(probe, state.crouching, centre, config));
+  press.y = -GROUND_PRESS;
+  const grounded = physics.moveCapsule(press, applied);
+  applied.y += lift;
+  if (grounded || applied.y <= WALK_RISE_TOLERANCE) return grounded;
+
+  // Walking never throws a character into the air. Leaning on a wall, the
+  // step-up can climb onto nothing; the move is then taken along the level.
+  physics.placeCapsule(capsuleCentre(state.position, state.crouching, centre, config));
+  press.y = 0;
+  return physics.moveCapsule(press, applied);
 }
 
 /**
@@ -222,7 +303,8 @@ export function quantiseCharacterState(state: CharacterSimState): void {
  *
  * 1. crouch — first, because it changes the collider the solve runs against;
  * 2. integrate — `stepCharacterMovement` decides where the character wants to go;
- * 3. collide — the physics answers where it actually ends up;
+ * 3. collide — the physics answers where it actually ends up, by way of
+ *    {@link moveOverGround} when walking;
  * 4. commit — the result is written back to the simulation state, at wire
  *    precision ({@link quantiseCharacterState});
  * 5. place — the capsule is moved to match, ready for the next tick.
@@ -237,8 +319,12 @@ export function advanceCharacter(
 ): void {
   resolveCrouch(state, intent.crouch, physics, scratch, config);
   stepCharacterMovement(state, intent, dt, config, scratch.requested);
-  const grounded = physics.moveCapsule(scratch.requested, scratch.applied);
-  commitMovementResult(state, scratch.applied, scratch.requested, grounded, dt, config);
+  const { requested, applied } = scratch;
+  const walking = state.grounded && requested.y <= 0 && (requested.x !== 0 || requested.z !== 0);
+  const grounded = walking
+    ? moveOverGround(state, physics, scratch, config)
+    : physics.moveCapsule(requested, applied);
+  commitMovementResult(state, applied, requested, grounded, dt, config);
   quantiseCharacterState(state);
   physics.placeCapsule(capsuleCentre(state.position, state.crouching, scratch.centre, config));
 }

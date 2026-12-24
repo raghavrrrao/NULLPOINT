@@ -1,0 +1,17 @@
+{
+  "solid": true,
+  "min": [
+    -3.03,
+    0,
+    -1.22
+  ],
+  "max": [
+    3.03,
+    2.59,
+    1.22
+  ],
+  "triangles": 1901,
+  "materials": [
+    "painted-steel"
+  ]
+}

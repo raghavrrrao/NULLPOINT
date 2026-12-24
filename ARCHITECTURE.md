@@ -54,6 +54,7 @@ NULLPOINT/
 ├── PROJECT_STATUS.md         Phases and current state
 ├── NETWORK_PROTOCOL.md       Wire format
 ├── ASSET_CREDITS.md          Third-party asset ledger
+├── BENCHMARK.md              How performance is measured, and the results
 │
 ├── packages/
 │   ├── shared/               Imported by BOTH client and server
@@ -76,6 +77,7 @@ NULLPOINT/
 │   │       ├── entities/     Local view models of replicated entities
 │   │       ├── ui/           HUD, menus, DOM overlay
 │   │       ├── audio/        Web Audio playback (Phase 9)
+│   │       ├── benchmark/    The benchmark's half of the page; only in `--mode benchmark` builds
 │   │       └── debug/        Frame meter, dev-only panels (the Shift+F3 hit volumes are render/HitboxView.ts)
 │   │
 │   └── server/               Node.js authoritative server
@@ -94,7 +96,9 @@ NULLPOINT/
 │   └── build/                Generated GLB/KTX2 — GITIGNORED
 │
 ├── tools/
-│   └── asset-pipeline/       Source → runtime asset conversion
+│   ├── asset-pipeline/       Source → runtime asset conversion
+│   ├── blender/              `npm run blender -- <script.py>`: Blender without its window
+│   └── benchmark/            `npm run benchmark`: server, scripted players, sampling, report
 │
 ├── tests/
 │   ├── unit/                 Node test runner: protocol, sim, math
@@ -127,7 +131,7 @@ dependency rule is unchanged.
 The server consumes `shared` the same way: `@nullpoint/shared` is an npm
 workspace package whose `exports` point at its `src/`, and the server runs as
 TypeScript under `node --experimental-strip-types` with no build step. The single
-root `tsconfig.json` type-checks shared, client, server and tests together.
+root `tsconfig.json` type-checks shared, client, server, tools and tests together.
 
 ---
 
@@ -409,7 +413,7 @@ each was found by a correction that should not have happened:
 
 1. **One movement tick.** Both sides run `shared/sim`'s `advanceCharacter` on a
    Rapier capsule configured from the shared `CHARACTER_CONTROLLER`, through a
-   two-method adapter each (`CharacterMotor`, `ServerCharacterPhysics`).
+   thin adapter each, one Rapier call a method (`CharacterMotor`, `ServerCharacterPhysics`).
 2. **Wire precision inside the simulation.** Position and velocity are rounded
    to `f32` at the end of every tick (`quantiseCharacterState`). Snapshots are
    `f32`, so a client adopting one holds exactly the server's state; without
@@ -431,6 +435,29 @@ each was found by a correction that should not have happened:
    One consequence of not stepping: **players do not collide with each other**
    (`PROJECT.md` §6, Assumption A-1). The offline sandbox still steps, because
    its bots and moving targets need to be seen.
+
+**Walking is solved from just above the floor** (`moveOverGround`, Phase 6). A
+capsule at rest sits exactly its skin width (20 mm) from the floor, and there the
+contact normals Rapier computes for a slightly downward move are unreliable: it
+sank a few millimetres a tick, and now and then took the floor for a wall and
+discarded the whole move. So a walking tick:
+
+1. finds the real gap to the floor with a slim sphere swept down from inside the
+   capsule;
+2. starts the move from 20 mm above the resting height and presses down only 10 mm;
+   the controller's own snap sets the capsule back on the floor;
+3. if that ends in the air above where it began — Rapier's step-up can climb a smooth
+   wall onto nothing — takes the move along the level instead.
+
+The lift is measured each tick because a fixed one ratchets a character up any wall it
+leans on. It is a function of the state and the static map alone, so a replay repeats it
+exactly. `velocity.y` keeps the −2 m/s it always had on the ground, so walking off a ledge is
+unchanged. The controller's step height is lowered by the lift, which would otherwise add
+to it.
+
+**A ceiling is a rise cut short by more than 1 mm** (`CEILING_TOLERANCE`). Sliding up a
+wall, the controller returns up to half a millimetre less than asked, and that is not
+a ceiling.
 
 Reconciliation is still the safety net. It catches what exactness cannot
 promise: a player simulated without input after the starvation window (§5.3),
@@ -462,13 +489,18 @@ GLTF file  ──►  characterAssets  ──►  CharacterAsset  ──►  hum
    textures by bare filename, and the bundler fingerprints emitted assets, so
    those references cannot resolve on their own. Each file is imported for its
    URL and a basename → URL map is handed to `GLTFLoader` via a `LoadingManager`.
-   The source asset is never copied into `public/` and never edited.
+   The source asset is never copied into `public/` and never edited. The five large
+   textures are the pipeline's 1024 × 1024 copies (§9).
 2. **`CharacterAsset.ts` — loading.** Loads the glTF, disables frustum culling on
    skinned meshes (they cull against an un-posed bounding box), matches whatever
    animation clips the file carries against the movement states, and falls back
    to the procedural placeholder rig if anything fails. The placeholder is kept
    deliberately: it keeps the game runnable without an asset, and it keeps a
    second rig honest about the assumptions in the posing code.
+   `CharacterLibrary` loads the file once a game and makes every character, local
+   and remote, a copy of it (`sharedModel.ts`). **Geometry and textures belong to
+   the library** and are shared; bones and materials are each character's own.
+   A character frees only its own; the library frees the rest, last.
 3. **`humanoidRig.ts` — bone mapping.** Gameplay asks for
    `HumanoidBone.RightHand`, not `hand_r`. A rig missing a gameplay-required
    joint fails the load rather than substituting a plausible neighbour. Segment
@@ -657,11 +689,13 @@ cannot know. Everything else comes from the server.
 | Module | Job |
 | ------ | ---- |
 | `net/WeaponPrediction` | Steps the shared weapon (`stepWeaponCommand`) once per command, from the command's buttons, exactly as the server does. Each snapshot's self block is the server's weapon as of `ack`; the prediction adopts it and replays the commands since. Each command is kept with the buttons of the one before it, which its presses are edges from, so a replay needs nothing from the acknowledged command — a snapshot can acknowledge `0`, or the same command twice. A replayed shot is not drawn again. |
-| `core/NetworkCombat` | For each predicted shot: the shared `resolveShot` against the map and the remote players as drawn, **only for the tracer**, and a `C_SHOT` with the camera offset (clamped, in millimetres) and the playback time. For each `S_COMBAT` event: hit markers from `HIT` alone, the health HUD and damage arcs from `DAMAGED`, the death screen from `DEATH`. Other players' shots wait until the playback time reaches them, so a flash comes from where the shooter is drawn. |
+| `core/NetworkCombat` | For each predicted shot: the shared `resolveShot` against the map and the remote players as drawn, **only for what is over in a moment**, and a `C_SHOT` with the camera offset (clamped, in millimetres) and the playback time. For each `S_COMBAT` event: hit markers from `HIT` alone, the health HUD and damage arcs from `DAMAGED`, the death screen from `DEATH`. Other players' shots wait until the playback time reaches them, so a flash comes from where the shooter is drawn. |
 | `net/SessionQueue` | Holds events for the game loop. A background tab keeps receiving: the local state keeps only its newest copy, even with combat events between, and combat events are capped at 256, oldest dropped. They are cosmetic, since the state they announce comes in snapshots too. |
 | `ui/HealthHud`, `ui/DamageIndicator`, `ui/DeathOverlay` | DOM, updated only when a value changes. Health is shown, never predicted. |
 | `entities/RemotePlayer` | The same rifle, socket and arm IK as the local player; aim and reload stances from `stateFlags`; the shared death pose while health is 0 (*Death as drawn*, below). All procedural, interim until there are clips. |
 | `combat/BloodEffects` | Drops and mist for every round that struck a player, from fixed pools: 160 drops in one instanced draw, 8 puffs. No decals. The shooter's are drawn from `HIT.point`; everyone else's, the victim's included, with the `SHOT` they belong to. A `SHOT` that a `DEATH` followed gets the lethal size. Nothing else can make blood, a predicted hit least of all. |
+| `combat/ImpactEffects` | Tracers, in one instanced draw, and what a round does to the map, for everyone's shots together. `world/SurfaceMap` finds the visible surface at the end of a shot — the model's own triangles where a model covers the box, sorted into cells once by `world/ModelTriangles` — and its kind: metal, concrete or wood, by the name of its material (`world/mapMaterials`). `BulletMarks`: at most 512, for 45 s (`MARK_LIMITS`), one instanced draw, aged by the graphics card. `ImpactDebris`: sparks, chips and splinters, flashes and dust, three instanced draws from fixed pools. Other players' shots are shown at the point `S_COMBAT` SHOT gives; the shooter's own are shown where the shared shot code predicts them, and marked only where their own SHOT says they struck (`NETWORK_PROTOCOL.md` §5.7) |
+| `combat/MuzzleFlash` | Everyone's flashes, a cone and a glow each, in two instanced draws, placed once a frame after everyone is posed |
 
 - **Death as drawn** (`character/deathPose.ts`, with its keys in
   `deathKeys.ts`). One module draws the local player's body and everyone
@@ -1026,12 +1060,13 @@ is pure and physics-engine-agnostic — half-extents and a transform per box, th
 form Rapier's `ColliderDesc.cuboid` wants and the same list the client's `Arena`
 already builds meshes from.
 
-Two maps exist.
+Three maps exist.
 
 | Map | Purpose |
 | --- | ------- |
 | `MAP01` "Substation" | The first designed combat arena. The game's default. |
 | `TRAINING` | The Phase 1 grey-box and the Phase 2 range, unchanged. |
+| `IRON_VEIL` "Iron Veil" | The first map with real environment art. So far one slice of it: a loading yard and its warehouse, 36 × 28 m. |
 
 `TRAINING` is kept because its stairs, ramp, crouch gate, corridor and inside
 corner exist to exercise movement and camera, and the regression suites assert
@@ -1041,6 +1076,34 @@ back to the default rather than failing to start.
 **Gameplay geometry and decoration are separate types.** An `ArenaBox` always
 gets a collider; a `DecorBox` never does, and `DecorBox` does not exist in shared
 at all — the server cannot be handed decoration even by mistake.
+
+**Placed models are a third type, and only looks.** A map's `placements` name a model, where it
+stands and which `ArenaBox`es it `covers`. `client/src/world/MapDressing.ts` draws them; the
+covered boxes are not drawn and stay just as solid. `mapDressing.test.ts` holds the two together:
+model and boxes agree to 5 cm, a round stops where the model is seen, and placements never add a
+collider. The server has no placements at all.
+
+- Everything of one material in one 20 × 20 m zone is merged into one mesh (`world/mergeStatic`), whatever models it came from: script time follows the number of draw calls. Decorative boxes are merged by material.
+- Materials are the client's, one of each, by the name the model carries (`mapMaterials.ts`).
+  Most take their colours from the vertices, so a prop of many colours is one draw call, and a copy
+  can have a `tint` of its own: one container model, any number of colours.
+- `MaterialLibrary.ts` holds the materials and the tiling textures that they name. Texture coordinates are in metres, so
+  a pattern is the same size on every model. A texture that fails to load leaves its surfaces plain.
+- A model that fails to load is left out, and its boxes are drawn as they were.
+
+**A box can also have a `finish`:** a material for a floor or a roof that needs no model. **Lighting can
+have a `sky`**, painted from a few colours when the map loads (`render/sky.ts`): it is the background and
+what every surface reflects. Both are optional; MAP01 and TRAINING have neither.
+
+**How IRON VEIL is put together**, and how the next maps are meant to be:
+
+1. Shared code makes the boxes from modules, a function for each: a wall, a loading bay, a container.
+2. The client covers them by name, and takes each model's place from its boxes (`client/src/map/ironVeil.ts`).
+   No coordinate is written twice.
+3. What has no box is out of a player's reach, above or outside the walls. `mapDressing.test.ts` checks that, and
+   that no box is left grey.
+4. `ironVeil.test.ts` runs the real movement over it, on client and server code together: every route walked and sprinted, no way out, no
+   gap to be wedged in, no spawn in sight of another.
 
 Map geometry is sized from `PLAYER_CONFIG` rather than by eye: stair rise below
 `stepHeight`, tread wider than the capsule diameter, ramp under the slope limit,
@@ -1091,22 +1154,41 @@ with each other, and two matching mistakes pass it happily.
 ## 9. Asset pipeline
 
 ```
-assets/source/            tools/asset-pipeline          assets/build/
-  model.blend       ──►   validate → optimise → pack  ──►  model.glb
-  texture.png             (scale, axes, draco, KTX2)       texture.ktx2
-  (committed)                                              (gitignored)
-                                       │
-                                       └──►  assets/manifest/*.json  (committed)
+assets/source/models/<slug>/      npm run assets               assets/build/
+  build.py  ──►  model.glb   ──►   check → optimise   ──►   <slug>.glb   (gitignored)
+  (Blender)      asset.json             │
+  (all committed)                       └──►  assets/manifest/<slug>.json  (committed)
 ```
+
+**The exported `model.glb` is a committed source.** Building the game needs Node only; Blender is
+needed to change a model, never to build. `dev`, `build` and `benchmark` run `npm run assets` first.
+
+`tools/asset-pipeline` holds a model to the glTF standard (Khronos's validator, errors and warnings,
+before and after optimising) and to its `asset.json`, and refuses it with every reason at once:
+a size more than 1 cm out, an origin not at the middle of its foot, a scale or rotation left on a
+node, a skeleton, animation or texture, missing normals, a material the client does not have,
+vertex colours missing, all white or in a second layer, too many triangles, or third-party and not
+in `ASSET_CREDITS.md`. Then glTF-Transform welds, prunes and quantises (`KHR_mesh_quantization`,
+which three.js reads without a decoder). Both tools are development-only.
+
+**Axes.** A model's front is glTF's +Z and the game's forward is −Z: `MapDressing` turns each
+placed model half round, once.
+
+**Tiling textures** for maps are in `assets/source/textures/materials/<set>/`: colour, normal and
+roughness, 1024 × 1024 JPEG, credited like any other asset. `npm run assets` checks and copies them to
+`assets/build/materials/`. A model never carries a texture: it names a material and has texture coordinates.
+
+**`tools/blender/kit.py`** has what the models are made of: boxes, ribbed sheet, cylinders and lettering, with colours and texture
+coordinates in metres. A model's `build.py` is then mostly its dimensions.
 
 Rules:
 
-- Runtime format is **GLB**. Textures become KTX2/Basis once the pipeline exists;
-  PNG/JPG are acceptable placeholders until then.
-- The pipeline **validates** rather than trusts: correct scale (1 unit = 1 m),
-  −Z forward, sane triangle and texture budgets, no unreferenced material.
-- **The pipeline does not exist yet.** Until it does, a third-party glTF is
-  consumed straight from `assets/source/` and adapted **at load time**
+- Runtime format is **GLB**. Textures are PNG for now: KTX2 was measured and loads slower
+  (`docs/texture-compression.md`),. The map's tiling textures are JPEG.
+- **The character's five large textures are halved** to 1024 × 1024 by `npm run assets`, into
+  `assets/build/textures/`. The originals are only read.
+- **The character's model does not go through the pipeline yet.** The
+  third-party glTF is consumed straight from `assets/source/` and adapted **at load time**
   (§4.6) — axes, scale and bone names are corrected in code, never in the
   file, so the committed asset stays byte-identical to its licensed source.
 - Built output is generated, never committed, never edited by hand.
@@ -1121,7 +1203,7 @@ Rules:
 
 ## 10. Testing architecture
 
-Four layers, each with a distinct job.
+Each layer has a distinct job.
 
 | Layer | Runner | Scope | Speed |
 | ----- | ------ | ----- | ----- |
@@ -1129,6 +1211,7 @@ Four layers, each with a distinct job.
 | Integration | Node built-in test runner | Real server + scripted socket clients, no browser | seconds |
 | E2E | **Playwright** | Real browsers against a real server | tens of seconds |
 | Soak | Node built-in test runner | Real-time properties on real timers (tick-rate stability) | about a minute |
+| Benchmark | `npm run benchmark`, a real browser on the real machine | Frame times, draw calls, GPU, CPU and memory (`BENCHMARK.md`). Reports; never passes or fails | minutes |
 | Manual | — | Feel, camera, game juice — the things tests cannot judge | — |
 
 ### Non-negotiables
@@ -1150,7 +1233,9 @@ Four layers, each with a distinct job.
   all behind `import.meta.env.DEV`, which Vite makes statically false in a
   production build. The browser suites run against the development server, so
   this is checked by inspecting the built bundle (Phase 5, 2026-12-22); the
-  full suite against a production build is a Phase 10 criterion.
+  full suite against a production build is a Phase 10 criterion. The benchmark
+  is kept out the same way, by `import.meta.env.MODE`: it needs a production
+  build to measure, so it has a build mode of its own.
 - Determinism check: the same input sequence through `shared/sim` produces
   identical state on client and server builds — exactly, not within a
   tolerance (`simParity.test.ts`, §4.5).

@@ -36,7 +36,7 @@ import type { HealthHud } from "../ui/HealthHud.ts";
 const STALE_SHOT_MS = 1000;
 /** Other players' shots waiting for the playback time at most. */
 const MAX_PENDING_SHOTS = 64;
-/** About where a rifle is fired from, above the feet, m: for which way sparks and blood fly. */
+/** About where a rifle is fired from, above the feet, m: for which way blood flies. */
 const MUZZLE_HEIGHT = 1.4;
 
 export interface NetworkCombatOptions {
@@ -50,7 +50,7 @@ export interface NetworkCombatOptions {
   readonly health: HealthHud;
   readonly damage: DamageIndicator;
   readonly death: DeathOverlay;
-  /** World-space tracers and impacts for other players' shots. */
+  /** World-space tracers and impacts. */
   readonly effects: ImpactEffects;
   /** For every round that struck a player, whoever fired it. */
   readonly blood: BloodEffects;
@@ -72,9 +72,10 @@ interface PendingShot {
  * The client decides nothing here. The local weapon is predicted command by
  * command so the rifle fires, empties and reloads without waiting for the
  * server, and each predicted shot is drawn with the same shared function the
- * server resolves it with — but only to draw a tracer. What a shot hit, and
- * what it did, arrives as `S_COMBAT`: a hit marker only from `HIT`, health only
- * from the server.
+ * server resolves it with — but only to draw what is over in a moment. What a
+ * shot hit, and what it did, arrives as `S_COMBAT`: a hit marker only from
+ * `HIT`, health only from the server. A mark on the map is made only where a `SHOT`
+ * says the round stopped, the player's own rounds included.
  */
 export class NetworkCombat {
   private readonly options: NetworkCombatOptions;
@@ -84,7 +85,6 @@ export class NetworkCombat {
   private readonly result = createShotResult();
   private readonly rayHit = PhysicsWorld.createRayHit();
   private readonly pivot: Vec3 = { x: 0, y: 0, z: 0 };
-  private readonly normal: Vec3 = { x: 0, y: 0, z: 0 };
   private viewTimeMs = 0;
   private counts = {
     hits: 0,
@@ -148,7 +148,11 @@ export class NetworkCombat {
     const localId = this.options.session.playerId;
     switch (event.kind) {
       case CombatEventKind.Shot:
-        if (event.shooterId === localId) return;
+        if (event.shooterId === localId) {
+          // Everything else about it was drawn as it was fired.
+          if (event.outcome === ShotOutcome.World) this.options.weapon.markShot(event.end);
+          return;
+        }
         if (this.pendingShots.length >= MAX_PENDING_SHOTS) this.pendingShots.shift();
         this.pendingShots.push({ shot: event, lethal: false });
         return;
@@ -299,7 +303,7 @@ export class NetworkCombat {
       ASSAULT_RIFLE,
       this.result,
     );
-    this.options.weapon.presentShot(result.end, result.outcome === ShotOutcome.World ? this.facing(result) : null);
+    this.options.weapon.presentShot(result.end, result.outcome === ShotOutcome.World);
 
     // Without a usable camera the server falls back to its nominal one, and
     // to no rewind: still a shot, never a crash in the encoder.
@@ -336,30 +340,8 @@ export class NetworkCombat {
     const remote = this.options.remotes.get(shot.shooterId);
     if (remote === undefined) return;
     this.counts.remoteShots += 1;
-    let normal: Vec3 | null = null;
-    if (shot.outcome === ShotOutcome.World) {
-      // The surface's own normal is not on the wire; facing back along the
-      // shot is close enough for a spark.
-      const dx = remote.position.x - shot.end.x;
-      const dy = remote.position.y + MUZZLE_HEIGHT - shot.end.y;
-      const dz = remote.position.z - shot.end.z;
-      const length = Math.hypot(dx, dy, dz) || 1;
-      normal = { x: dx / length, y: dy / length, z: dz / length };
-    }
-    remote.showShot(shot.end, this.options.effects, normal);
+    remote.showShot(shot.end, this.options.effects, shot.outcome === ShotOutcome.World);
     if (shot.outcome === ShotOutcome.Player) this.bleed(remote.position, shot.end, lethal);
-  }
-
-  /** A spark's facing for a predicted wall hit: back toward the muzzle. */
-  private facing(result: { readonly muzzle: Vec3; readonly end: Vec3 }): Vec3 {
-    const dx = result.muzzle.x - result.end.x;
-    const dy = result.muzzle.y - result.end.y;
-    const dz = result.muzzle.z - result.end.z;
-    const length = Math.hypot(dx, dy, dz) || 1;
-    this.normal.x = dx / length;
-    this.normal.y = dy / length;
-    this.normal.z = dz / length;
-    return this.normal;
   }
 
   private nameOf(playerId: number): string {

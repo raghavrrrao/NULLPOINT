@@ -168,8 +168,9 @@ before(async () => {
   world = new ServerWorld(MAP01_GAMEPLAY);
   clock = new ManualClock();
   // Resumption off (a grace of 0): every test here shares one server and ends
-  // its clients by dropping the socket, which this suite asserts removes the
-  // player at once — v2's behaviour. Resumption is `resume.test.ts`'s.
+  // its clients by dropping the socket. The player then goes at the server's
+  // next wake-up, not with the socket: see `roomEmptied`. Resumption is
+  // `resume.test.ts`'s.
   server = new GameServer(world, { port: 0, devAuth: true, clock, resumeGraceMs: 0 });
   port = await server.ready();
   server.start();
@@ -425,9 +426,25 @@ async function healthOf(targetPort = port): Promise<HealthReport> {
   return (await (await fetch(`http://127.0.0.1:${targetPort}/health`)).json()) as HealthReport;
 }
 
+/**
+ * Waits until the server has removed every player whose client is gone.
+ *
+ * A client's close completes before the server next looks at who has left, and
+ * until then the player still takes up a place. Asked a bounded number of times,
+ * so that players who never leave fail the test.
+ */
+async function roomEmptied(): Promise<void> {
+  let players = Number.NaN;
+  for (let asked = 0; asked < 2000; asked++) {
+    ({ players } = await healthOf());
+    if (players === 0) return;
+  }
+  assert.equal(players, 0, "earlier tests left players behind");
+}
+
 describe(`room capacity — ${MAX_PLAYERS_PER_ROOM} players (Q1)`, () => {
   it(`admits ${MAX_PLAYERS_PER_ROOM}, refuses the next with 4011, and admits again after a leave`, async () => {
-    assert.equal((await healthOf()).players, 0, "earlier tests left players behind");
+    await roomEmptied();
 
     const admitted: Client[] = [];
     for (let i = 0; i < MAX_PLAYERS_PER_ROOM; i++) {
@@ -459,6 +476,8 @@ describe(`room capacity — ${MAX_PLAYERS_PER_ROOM} players (Q1)`, () => {
     await late.handshake();
 
     for (const client of [...admitted.slice(1), late]) await client.dispose();
+    // The next test needs a place.
+    await roomEmptied();
   });
 });
 

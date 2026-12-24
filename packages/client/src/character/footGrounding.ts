@@ -86,10 +86,11 @@ export class FootGrounding {
    *
    * Call after the animation mixer has posed the skeleton and before the weapon
    * pose solves the arms, so the arms are solved against the final body height.
+   *
+   * World matrices are left as they were: each is brought up to date by whoever
+   * reads it next, as `lowestFoot` does for the feet.
    */
   update(grounded: boolean, dt: number): void {
-    this.rig.root.updateWorldMatrix(true, true);
-
     if (grounded) {
       // The mixer overwrites the pelvis every frame — every clip carries a
       // pelvis track for exactly this reason — so what is measured here is the
@@ -102,10 +103,7 @@ export class FootGrounding {
       this.correction = damp(this.correction, 0, RELEASE_RATE, dt);
     }
 
-    if (this.correction !== 0) {
-      this.pelvis.position.addScaledVector(this.up, this.correction);
-      this.rig.root.updateWorldMatrix(true, true);
-    }
+    if (this.correction !== 0) this.pelvis.position.addScaledVector(this.up, this.correction);
   }
 
   /** Forgets the correction: the pose it was for is gone. */

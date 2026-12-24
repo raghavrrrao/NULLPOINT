@@ -11,6 +11,7 @@ import {
   SIM_DT,
   SNAPSHOT_HZ,
   ServerMessageType,
+  ShotOutcome,
   WeaponState,
   nominalCameraOffset,
   type CombatEvent,
@@ -375,6 +376,62 @@ describe("client combat against the real server", () => {
     assert.equal(combat.shotsWithoutReport, 0);
     assert.equal(combat.reportsDiscarded, 0);
     assert.ok(alpha.combat.some((e) => e.kind === CombatEventKind.Hit && e.victimId === bravo.session.playerId));
+  });
+
+  /** What a client was told of `shooter`'s shots. */
+  const shotsBy = (shooter: CombatClient, toldTo: CombatClient) =>
+    toldTo.combat.flatMap((e) => (e.kind === CombatEventKind.Shot && e.shooterId === shooter.session.playerId ? [e] : []));
+  const DOWN = { yaw: Math.PI / 2, pitch: 0.4 };
+
+  it("tells the shooter where each of their shots stopped, as it tells everyone, and of none it did not fire", async () => {
+    await startServer();
+    const alpha = await CombatClient.join("alpha");
+    const bravo = await CombatClient.join("bravo");
+    const burst = async (look: { yaw: number; pitch: number }): Promise<void> => {
+      for (let i = 0; i < 6; i++) await frame(new Map([[alpha, { buttons: Button.Fire | Button.Aim, ...look }]]));
+      for (let i = 0; i < 4; i++) await frame(new Map([[alpha, { buttons: Button.Aim, ...look }]]));
+    };
+
+    await burst(DOWN);
+    const atFloor = shotsBy(alpha, alpha);
+    assert.ok(atFloor.length >= 3 && atFloor.length === alpha.reports, `${atFloor.length} told of, ${alpha.reports} fired`);
+    for (const { outcome, end } of atFloor) {
+      assert.equal(outcome, ShotOutcome.World);
+      assert.ok(Math.abs(end.y) < 0.01, "on the floor");
+    }
+    await burst(lookAt(alpha, bravo));
+    assert.ok(shotsBy(alpha, alpha).some(({ outcome }) => outcome === ShotOutcome.Player), "bravo was hit");
+    assert.deepEqual(shotsBy(alpha, alpha), shotsBy(alpha, bravo), "both are told the same");
+
+    // Shots the server never fires: the page thinks it has rounds left.
+    while (alpha.self?.magazine !== 0) await burst(DOWN);
+    const [told, reports] = [shotsBy(alpha, alpha).length, alpha.reports];
+    alpha.weapon.runtime.magazine = 5;
+    await burst(DOWN);
+    assert.ok(alpha.reports > reports, "the page fired");
+    assert.equal(shotsBy(alpha, alpha).length, told, "and was told of nothing");
+  });
+
+  it("tells a shooter whose position it corrects where the shot went from where they really were", async () => {
+    await startServer();
+    const alpha = await CombatClient.join("alpha");
+    const bravo = await CombatClient.join("bravo");
+    const tap = new Map([[alpha, (tick: number): Drive => ({ buttons: Button.Aim | (tick === 0 ? Button.Fire : 0), ...DOWN })]]);
+    const shoot = async (): Promise<void> => {
+      await frame(tap);
+      for (let i = 0; i < 6; i++) await frame();
+    };
+    await shoot();
+    const MOVED = 1.5;
+    alpha.motor.state.position.x += MOVED;
+    alpha.motor.placeAtState();
+    await shoot();
+    assert.ok(alpha.corrections() > 0, "the page was put back");
+    const [first, second] = shotsBy(alpha, alpha);
+    assert.ok(first !== undefined && second !== undefined);
+    const apart = Math.hypot(second.end.x - first.end.x, second.end.z - first.end.z);
+    assert.ok(apart < MOVED / 3, `${apart} m from the shot before, not the ${MOVED} the page was out by`);
+    assert.deepEqual(shotsBy(alpha, alpha), shotsBy(alpha, bravo));
   });
 
   it("predicts a dead player as the server runs them: released, until the respawn moves them", async () => {

@@ -27,7 +27,8 @@
    allowed.)
 4. Every message begins with a **1-byte type id**.
 5. `PROTOCOL_VERSION` is bumped for **any** change to a payload layout, a field
-   meaning, a message id, or an enum value. Changes are logged in §10.
+   meaning, a message id, or an enum value. Changes are logged in §10. One
+   approved exception, to who receives a message: `SHOT`, §5.7.
 6. Unknown type id, bad length, or version mismatch → **clean close with a
    reason code**. Never a crash, never a partial read, never a best-effort parse.
 7. The client is the source of **intent only**. It never reports its position,
@@ -690,7 +691,7 @@ before that tick's snapshot when one is due. Every field is the server's.
 
 | Kind | Name | Sent to | Payload | Size |
 | ---- | ---- | ------- | ------- | ---- |
-| 1 | `SHOT` | everyone **but** the shooter | `shooterId` `u16`, `serverTimeMs` `u32` (the tick it was fired on), `end` 3 × `f32` (where it stopped), `outcome` `u8` (0 nothing in range, 1 the map, 2 a player) | **21** |
+| 1 | `SHOT` | everyone, the shooter included (since 2026-12-24, below) | `shooterId` `u16`, `serverTimeMs` `u32` (the tick it was fired on), `end` 3 × `f32` (where it stopped), `outcome` `u8` (0 nothing in range, 1 the map, 2 a player) | **21** |
 | 2 | `HIT` | the shooter | `victimId` `u16`, `damage` `u16`, `zone` `u8` (1 body, 2 head), `flags` `u8` (bit 0 `KILLED`; bits 1–7 zero), `point` 3 × `f32` (v5: where the round struck) | **20** |
 | 3 | `DAMAGED` | the victim | `attackerId` `u16`, `damage` `u16`, `zone` `u8`, `health` `u16` (left after it, 0–100), `attackerPosition` 3 × `f32` (their feet when they fired) | **21** |
 | 4 | `DEATH` | everyone | `victimId` `u16`, `killerId` `u16`, `flags` `u8` (bit 0 `HEADSHOT`; bits 1–7 zero), `respawnMs` `u16`, `shotYaw` `u16` (v5: the yaw the killing round was fired along, quantised, §1.2) | **11** |
@@ -701,10 +702,20 @@ Player ids are `1`–`65534` (§5.1); `0` or `65535` → `REASON_INVALID_FIELD`.
 - **`SHOT`** lets the others draw a remote player's muzzle flash and tracer.
   `serverTimeMs` lets a client play it when its playback time (§5.3) reaches
   the shot, so the flash comes from where the shooter is drawn.
+- **`SHOT` to its shooter** (2026-12-24, version 5 kept by the developer's
+  approval, `CLAUDE.md` §7) is the only word a shooter has of where their round
+  stopped. A client has drawn its own shot already when it fired — flash,
+  tracer, sparks — so it takes one thing from it, at once and not at the
+  playback time: with `outcome` 1 it marks the map at `end`. It marks nothing it
+  only predicted, so a shot the server never fired, one that struck a player, and
+  one fired from a position since corrected cannot leave a false mark.
+  **Mixed versions:** a client from before ignores a `SHOT` with its own id. A
+  client from after, on a server from before, is sent none, and only lacks the
+  marks of its own shots.
 - **`HIT`** is the only source of the shooter's hit marker. A client never
   shows one for a hit it only predicted. `point` (v5) is the `end` everyone
-  else gets in the same shot's `SHOT`: the shooter gets no `SHOT` for their own
-  round, and without it could draw a hit effect only where they *predicted* one.
+  else gets in the same shot's `SHOT`. It was added while a shooter was sent no
+  `SHOT` of their own, and stays the only source of their hit effect.
   Like `end`, it lies on the victim as the shooter saw them (§4.5).
 - **`DAMAGED`** drives the victim's damage indicator, which points at
   `attackerPosition`.
@@ -918,7 +929,7 @@ The table above was measured on v3. v4 adds, by construction:
 
   No `FULL` was needed while everyone was moving (0 %), and no client's
   prediction was corrected.
-- `S_COMBAT`: a player firing continuously sends each other client one 21-byte
+- `S_COMBAT`: a player firing continuously sends every client, their own included, one 21-byte
   `SHOT` per round, 11.7 a second — about 0.24 KiB/s per firing player per
   recipient. `HIT`, `DAMAGED`, `DEATH` and `RESPAWN` are a few a second at
   most.
@@ -979,6 +990,7 @@ Binding, per `CLAUDE.md` §9:
 | **3** | 2026-12-19 | **Phase 4, session resumption** (§3.1) — manual playtesting found a player switching browser tabs reset to a spawn: the background tab's timers were throttled, the idle timeout closed it, and its reconnect joined a new player. Wire changes, hence the bump: **`C_HELLO` gains `resumeToken`** (16 bytes after `idToken`; size `21 + n`, minimum 21); **`S_WELCOME` gains `flags`** (bit 0 `RESUMED`, bits 1–7 reserved) **and `resumeToken`** (size `34 + n`, minimum 35); the transport closing (other than `1001`) or `REASON_TIMEOUT` now **suspends** the player for 120 s instead of removing them (a meaning change). Rules: §6 step 6 refuses another version's `C_HELLO` with `REASON_VERSION_MISMATCH` before judging its length, and the client checks a welcome's version before its length, so a v2 peer hears the right reason; §3 the client sends a ping from arriving snapshots when its timers are throttled. |
 | **4** | 2026-12-21 | **Phase 5, combat** — server-authoritative hitscan, health, ammunition, death and respawn (`PROJECT.md` Q4–Q7). Wire changes, hence the bump: **`buttons` bit 10 is `Reload`**, reserved bits are now 11–15, and **bit 7 `Fire` is acted on** (a meaning change; §4.2.2); new **`C_SHOT` (`0x06`, 16 bytes)** reporting a shot's camera offset and view time (§4.5); **`S_SNAPSHOT` gains an 18-byte `self` block** at offset 18 (header 19 → 37 bytes), **entity `health` (bit 5) is active** and set in every `FULL` (full entity 33 → 35 bytes), **`stateFlags` bits 3 `Reloading` and 4 `Aiming`**; new **`S_COMBAT` (`0x87`)** with kinds `SHOT`, `HIT`, `DAMAGED`, `DEATH` and `RESPAWN` (§5.7). Rules: the weapon steps once per applied command and never on held or idle ticks; dead players' buttons are ignored; a respawn is a second exception to the `ackInputSequence` contract; a suspended player keeps their combat state and can be shot; §6.1 `C_SHOT` rate limit (30/s, burst 160); §6.2 the new domains, client-side checks included; §8.1 v4 sizes, computed. Also: a blank line inside this table, which split it in two, removed. |
 | **5** | 2026-12-23 | **Phase 5, death and hit effects** — asked for in the first two-browser playtest. Wire changes, hence the bump: **`HIT` gains `point`** (3 × `f32`; 8 → 20 bytes), the server's own hit position, because the shooter is sent no `SHOT` for their own round and a client must not invent one; **`DEATH` gains `shotYaw`** (`u16`; 9 → 11 bytes), so every client drops the body the same way (§5.7). Clarification: the order of the events one shot causes. Nothing the server decides changes: hits, damage, death and respawn are resolved exactly as in v4. |
+| 5 *(exception)* | 2026-12-24 | §5.7: **`SHOT` is sent to its shooter as well.** Bullet marks are to lie where the server says a round struck, and a shooter was never told. **No version bump, by the developer's explicit approval** (`CLAUDE.md` §7): no id, layout, size, field meaning or enum value changed, only who receives the message. Compatible both ways, and tried both ways with the client and server of `e461665`. |
 
 Every future entry states what changed and why. A protocol change without an
 entry here is an incomplete change.

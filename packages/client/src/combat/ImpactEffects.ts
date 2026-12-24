@@ -1,131 +1,112 @@
 import * as THREE from "three";
 
-/**
- * Impact marks and tracers, drawn from fixed-size pools.
- *
- * Both pools are allocated once at construction and recycled oldest-first. That
- * caps the cost and the object count no matter how long the trigger is held —
- * the Phase 2 brief bans unbounded allocation and leaked hit markers.
- */
+import type { Vec3 } from "@nullpoint/shared";
 
-const IMPACT_POOL_SIZE = 24;
+import type { StruckSurface, SurfaceMap } from "../world/SurfaceMap.ts";
+import { BulletMarks, type MarkLimits } from "./BulletMarks.ts";
+import { ImpactDebris } from "./ImpactDebris.ts";
+
 const TRACER_POOL_SIZE = 12;
-
-const IMPACT_LIFETIME = 0.65;
 const TRACER_LIFETIME = 0.055;
-
-interface PooledImpact {
-  readonly mesh: THREE.Mesh;
-  remaining: number;
-}
+const NOTHING = new THREE.Matrix4().makeScale(0, 0, 0);
 
 interface PooledTracer {
-  readonly line: THREE.Mesh;
+  readonly matrix: THREE.Matrix4;
   remaining: number;
 }
 
+/**
+ * Tracers, and what a round does where it stops: the mark it leaves and what
+ * it throws up, by what it struck.
+ *
+ * One for everyone's shots, so that the limits hold for all of them together.
+ * Every pool is allocated once and recycled oldest first, which caps the cost
+ * however long the triggers are held.
+ */
 export class ImpactEffects {
   readonly group = new THREE.Group();
 
-  private readonly impacts: PooledImpact[] = [];
+  private readonly surfaces: Pick<SurfaceMap, "at"> | null;
+  private readonly marks: BulletMarks;
+  private readonly debris = new ImpactDebris();
   private readonly tracers: PooledTracer[] = [];
-  private nextImpact = 0;
   private nextTracer = 0;
+  private struck: StruckSurface | null = null;
 
-  private readonly impactGeometry: THREE.PlaneGeometry;
-  private readonly tracerGeometry: THREE.BoxGeometry;
-  private readonly surfaceMaterial: THREE.MeshBasicMaterial;
-  private readonly targetMaterial: THREE.MeshBasicMaterial;
-  private readonly tracerMaterial: THREE.MeshBasicMaterial;
+  /** All of them in one draw call. */
+  private readonly tracerMesh: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshBasicMaterial>;
+  private readonly heading = new THREE.Vector3();
+  private readonly line = new THREE.Object3D();
 
-  private readonly normalTarget = new THREE.Vector3();
-
-  constructor() {
+  /** @param surfaces The map's. Without it nothing is known of what is struck, and nothing is marked. */
+  constructor(surfaces: Pick<SurfaceMap, "at"> | null = null, limits?: MarkLimits) {
+    this.surfaces = surfaces;
+    this.marks = new BulletMarks(limits);
     this.group.name = "impact-effects";
+    this.group.add(this.marks.mesh, this.debris.group);
 
-    this.impactGeometry = new THREE.PlaneGeometry(0.13, 0.13);
-    // Two shared materials rather than one per mark: environment hits read grey,
-    // target hits read hot, so a player can tell at a glance whether it counted.
-    this.surfaceMaterial = new THREE.MeshBasicMaterial({
-      color: 0x11141a,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-    });
-    this.targetMaterial = new THREE.MeshBasicMaterial({
-      color: 0xffd08a,
-      transparent: true,
-      opacity: 1,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-    });
-
-    for (let i = 0; i < IMPACT_POOL_SIZE; i++) {
-      const mesh = new THREE.Mesh(this.impactGeometry, this.surfaceMaterial);
-      mesh.visible = false;
-      this.group.add(mesh);
-      this.impacts.push({ mesh, remaining: 0 });
-    }
-
-    this.tracerGeometry = new THREE.BoxGeometry(0.018, 0.018, 1);
-    this.tracerMaterial = new THREE.MeshBasicMaterial({
+    const material = new THREE.MeshBasicMaterial({
       color: 0xffe0a8,
       transparent: true,
       opacity: 0.8,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    for (let i = 0; i < TRACER_POOL_SIZE; i++) {
-      const line = new THREE.Mesh(this.tracerGeometry, this.tracerMaterial);
-      line.visible = false;
-      this.group.add(line);
-      this.tracers.push({ line, remaining: 0 });
-    }
+    this.tracerMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.018, 0.018, 1), material, TRACER_POOL_SIZE);
+    this.tracerMesh.name = "tracers";
+    this.tracerMesh.frustumCulled = false;
+    this.group.add(this.tracerMesh);
+    for (let i = 0; i < TRACER_POOL_SIZE; i++) this.tracers.push({ matrix: new THREE.Matrix4(), remaining: 0 });
+    this.writeTracers();
   }
 
   /**
-   * Places an impact mark, oriented to the surface it struck.
+   * Shows a round striking the map, and marks it: for one that is known to have.
    *
-   * @param onTarget True when the thing hit was damageable, which selects the
-   *                 brighter material.
+   * @param end  Where it stopped, as the shared shot code says.
+   * @param from Anywhere back along the way it came.
    */
-  spawnImpact(
-    point: { x: number; y: number; z: number },
-    normal: { x: number; y: number; z: number },
-    onTarget: boolean,
-  ): void {
-    const slot = this.impacts[this.nextImpact];
-    if (slot === undefined) return;
-    this.nextImpact = (this.nextImpact + 1) % this.impacts.length;
+  strikeMap(end: Readonly<Vec3>, from: Readonly<Vec3>): void {
+    const surface = this.find(end, from);
+    if (surface === null) return;
+    this.throwUp(surface);
+    this.leaveMark(surface);
+  }
 
-    // Lifted slightly off the surface; coplanar geometry z-fights even with a
-    // polygon offset.
-    slot.mesh.position.set(
-      point.x + normal.x * 0.012,
-      point.y + normal.y * 0.012,
-      point.z + normal.z * 0.012,
-    );
-    this.normalTarget.set(
-      point.x + normal.x,
-      point.y + normal.y,
-      point.z + normal.z,
-    );
-    slot.mesh.lookAt(this.normalTarget);
-    slot.mesh.material = onTarget ? this.targetMaterial : this.surfaceMaterial;
-    slot.mesh.scale.setScalar(onTarget ? 1.35 : 1);
-    slot.mesh.visible = true;
-    slot.remaining = IMPACT_LIFETIME;
+  /** Only what a round throws up where it strikes the map, over in half a second: for one that is predicted to. */
+  showImpact(end: Readonly<Vec3>, from: Readonly<Vec3>): void {
+    const surface = this.find(end, from);
+    if (surface !== null) this.throwUp(surface);
+  }
+
+  /** Only the mark, which lasts: for a round whose impact was shown when it was predicted. */
+  mark(end: Readonly<Vec3>, from: Readonly<Vec3>): void {
+    const surface = this.find(end, from);
+    if (surface !== null) this.leaveMark(surface);
+  }
+
+  /** What is drawn where a round stopped. Leaves the way it was going in `heading`. */
+  private find(end: Readonly<Vec3>, from: Readonly<Vec3>): StruckSurface | null {
+    this.heading.set(end.x - from.x, end.y - from.y, end.z - from.z).normalize();
+    return this.surfaces?.at(end, this.heading) ?? null;
+  }
+
+  private throwUp(surface: StruckSurface): void {
+    this.struck = surface;
+    this.debris.burst(surface.kind, surface.point, surface.normal, this.heading);
+  }
+
+  private leaveMark(surface: StruckSurface): void {
+    if (surface.solid) this.marks.add(surface, this.heading);
+  }
+
+  /** Shows a round striking something that can be hurt, which a mark would not move with. */
+  strikeTarget(point: Readonly<Vec3>, normal: Readonly<Vec3>): void {
+    this.debris.flash(point, normal);
   }
 
   /** Draws a brief streak from the muzzle to the impact point. */
-  spawnTracer(
-    from: { x: number; y: number; z: number },
-    to: { x: number; y: number; z: number },
-  ): void {
+  spawnTracer(from: Readonly<Vec3>, to: Readonly<Vec3>): void {
     const slot = this.tracers[this.nextTracer];
     if (slot === undefined) return;
     this.nextTracer = (this.nextTracer + 1) % this.tracers.length;
@@ -136,49 +117,59 @@ export class ImpactEffects {
     const length = Math.hypot(dx, dy, dz);
     if (length < 0.05) return;
 
-    slot.line.position.set(from.x + dx * 0.5, from.y + dy * 0.5, from.z + dz * 0.5);
-    this.normalTarget.set(to.x, to.y, to.z);
-    slot.line.lookAt(this.normalTarget);
+    const { line } = this;
+    line.position.set(from.x + dx * 0.5, from.y + dy * 0.5, from.z + dz * 0.5);
+    line.lookAt(to.x, to.y, to.z);
     // The box is a unit length along Z; scaling it is cheaper than rebuilding it.
-    slot.line.scale.set(1, 1, length);
-    slot.line.visible = true;
+    line.scale.set(1, 1, length);
+    line.updateMatrix();
+    slot.matrix.copy(line.matrix);
     slot.remaining = TRACER_LIFETIME;
+    this.writeTracers();
   }
 
   /** @param dt Real frame delta, seconds. */
   update(dt: number): void {
-    for (const slot of this.impacts) {
-      if (slot.remaining <= 0) continue;
-      slot.remaining -= dt;
-      if (slot.remaining <= 0) {
-        slot.remaining = 0;
-        slot.mesh.visible = false;
-      }
-    }
-
-    for (const slot of this.tracers) {
-      if (slot.remaining <= 0) continue;
-      slot.remaining -= dt;
-      if (slot.remaining <= 0) {
-        slot.remaining = 0;
-        slot.line.visible = false;
-      }
-    }
+    this.marks.update(dt);
+    this.debris.update(dt);
+    if (!this.tracerMesh.visible) return;
+    for (const slot of this.tracers) slot.remaining = Math.max(0, slot.remaining - dt);
+    this.writeTracers();
   }
 
-  /** Number of currently visible marks. Development hook. */
-  get activeCount(): number {
+  private writeTracers(): void {
     let count = 0;
-    for (const slot of this.impacts) if (slot.remaining > 0) count++;
-    for (const slot of this.tracers) if (slot.remaining > 0) count++;
-    return count;
+    for (const { matrix, remaining } of this.tracers) if (remaining > 0) this.tracerMesh.setMatrixAt(count++, matrix);
+    this.tracerMesh.visible = count > 0;
+    // Never none: `Renderer.prepare` draws what is hidden, to have its shader ready.
+    if (count === 0) this.tracerMesh.setMatrixAt(count++, NOTHING);
+    this.tracerMesh.count = count;
+    this.tracerMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Tracers, flashes and puffs now to be seen. Marks stay, and are counted apart. Development hook. */
+  get activeCount(): number {
+    return this.debris.puffCount + this.tracers.reduce((count, { remaining }) => count + (remaining > 0 ? 1 : 0), 0);
+  }
+
+  /** Development hook. */
+  inspect() {
+    return {
+      marks: this.marks.count,
+      mostMarks: this.marks.limits.most,
+      sparks: this.debris.sparkCount,
+      chips: this.debris.chipCount,
+      puffs: this.debris.puffCount,
+      lastMark: this.marks.last,
+      lastKind: this.struck?.kind ?? null,
+    };
   }
 
   dispose(): void {
-    this.impactGeometry.dispose();
-    this.tracerGeometry.dispose();
-    this.surfaceMaterial.dispose();
-    this.targetMaterial.dispose();
-    this.tracerMaterial.dispose();
+    this.marks.dispose();
+    this.debris.dispose();
+    this.tracerMesh.geometry.dispose();
+    this.tracerMesh.material.dispose();
+    this.tracerMesh.dispose();
   }
 }

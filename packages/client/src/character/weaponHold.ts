@@ -13,6 +13,11 @@ import { BoneName, type ArmRig, type Finger, type HumanoidRig } from "./rig.ts";
  *
  * Nothing here moves the torso or the head: those are `TorsoPose`'s, and the hit
  * volumes are fitted to them (`PROJECT.md` A-16).
+ *
+ * So the chest, which both arms and the weapon hang from, holds still for all of
+ * a solve. Its world matrix is worked out once at the start, with the weapon's,
+ * and read from there: `getWorldPosition` and its like would work out the whole
+ * spine again at every look (`docs/pose-performance.md`).
  */
 
 /**
@@ -103,6 +108,9 @@ export class WeaponHold {
   private readonly offset = new THREE.Vector3();
   private readonly toShoulder = new THREE.Vector3();
   private readonly toWrist = new THREE.Vector3();
+  private readonly toLocal = new THREE.Matrix4();
+  /** What a decomposition gives that nobody asked for. */
+  private readonly unused = new THREE.Vector3();
 
   constructor(rig: HumanoidRig) {
     this.rig = rig;
@@ -125,10 +133,7 @@ export class WeaponHold {
     if (grips === null) return;
     // The weapon's world transform is only up to date after the chest has been
     // rotated, so this must run last.
-    rig.weaponSocket.updateWorldMatrix(true, true);
-    // Poles are built from the character root's orientation, so they land on the
-    // correct side for any rig regardless of the asset's authored axes.
-    rig.root.getWorldQuaternion(this.rootQuaternion);
+    this.beginSolve();
     this.aimHand(this.left, grips.left);
     this.reach(this.left);
     if (this.bringWeapon(this.left)) rig.weaponSocket.updateWorldMatrix(false, true);
@@ -144,8 +149,7 @@ export class WeaponHold {
   trail(fallen: number): void {
     const { grips, rig, right } = this;
     if (grips === null) return;
-    rig.weaponSocket.updateWorldMatrix(true, true);
-    rig.root.getWorldQuaternion(this.rootQuaternion);
+    this.beginSolve();
     this.aimHand(right, grips.right);
     this.reach(right);
     if (this.bringWeapon(right)) rig.weaponSocket.updateWorldMatrix(false, true);
@@ -168,11 +172,20 @@ export class WeaponHold {
     return { right: gap(this.right, grips.right), left: gap(this.left, grips.left) };
   }
 
+  /** Brings the weapon, and all that it and the arms hang from, up to date. */
+  private beginSolve(): void {
+    const { root, weaponSocket } = this.rig;
+    weaponSocket.updateWorldMatrix(true, true);
+    // Poles are built from the character root's orientation, so they land on the
+    // correct side for any rig regardless of the asset's authored axes.
+    root.matrixWorld.decompose(this.unused, this.rootQuaternion, this.unused);
+  }
+
   private solveArm(arm: Arm, grip: THREE.Object3D, pole = arm.pole): void {
     const { chain } = arm;
     this.aimHand(arm, grip);
     this.reach(arm);
-    chain.upper.getWorldPosition(this.shoulder);
+    this.findShoulder(arm);
     // Where the elbow would be with the forearm straight behind the hand.
     this.offset
       .copy(chain.restDirection)
@@ -191,24 +204,31 @@ export class WeaponHold {
 
   /** Works out how the hand lies on a grip, and so where its wrist goes. */
   private aimHand({ rig, palm }: Arm, grip: THREE.Object3D): void {
-    grip.getWorldQuaternion(this.handQuaternion).multiply(rig.toGrip);
-    grip.getWorldPosition(this.wrist).sub(this.offset.copy(palm).applyQuaternion(this.handQuaternion));
+    grip.matrixWorld.decompose(this.wrist, this.handQuaternion, this.unused);
+    this.handQuaternion.multiply(rig.toGrip);
+    this.wrist.sub(this.offset.copy(palm).applyQuaternion(this.handQuaternion));
+  }
+
+  /** Where the shoulder is now that `reach` has placed its blade: the only joint between it and the chest. */
+  private findShoulder({ chain, rig: { clavicle } }: Arm): THREE.Vector3 {
+    clavicle?.updateWorldMatrix(false, false);
+    chain.upper.updateWorldMatrix(false, false);
+    return this.shoulder.setFromMatrixPosition(chain.upper.matrixWorld);
   }
 
   /**
    * Moves the weapon toward a hand that cannot get to it, by what is missing.
    * The other arm has bend to spare, and the barrel keeps its direction.
    */
-  private bringWeapon({ chain, armLength }: Arm): boolean {
+  private bringWeapon(arm: Arm): boolean {
     const { weaponSocket } = this.rig;
     if (weaponSocket.parent === null) return false;
-    chain.upper.updateWorldMatrix(true, false);
-    const missing = chain.upper.getWorldPosition(this.shoulder).sub(this.wrist);
+    const missing = this.findShoulder(arm).sub(this.wrist);
     const distance = missing.length();
-    const beyond = distance - FULL_REACH * armLength;
+    const beyond = distance - FULL_REACH * arm.armLength;
     if (beyond <= 0) return false;
-    weaponSocket.getWorldPosition(this.offset).addScaledVector(missing, beyond / distance);
-    weaponSocket.position.copy(weaponSocket.parent.worldToLocal(this.offset));
+    this.offset.setFromMatrixPosition(weaponSocket.matrixWorld).addScaledVector(missing, beyond / distance);
+    weaponSocket.position.copy(this.offset.applyMatrix4(this.toLocal.copy(weaponSocket.parent.matrixWorld).invert()));
     return true;
   }
 
@@ -218,7 +238,7 @@ export class WeaponHold {
     clavicle.quaternion.copy(clavicleRest);
     const { toShoulder, toWrist } = this;
     toShoulder.copy(chain.upper.position).applyQuaternion(clavicleRest);
-    clavicle.parent.worldToLocal(toWrist.copy(this.wrist)).sub(clavicle.position);
+    toWrist.copy(this.wrist).applyMatrix4(this.toLocal.copy(clavicle.parent.matrixWorld).invert()).sub(clavicle.position);
     const near = toShoulder.length();
     const far = toWrist.length();
     const easy = EASY_REACH * (chain.upperLength + chain.lowerLength);

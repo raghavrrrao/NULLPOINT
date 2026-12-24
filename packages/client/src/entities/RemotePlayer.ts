@@ -19,7 +19,7 @@ import { DeathPose, fallAfter, type FreeWay } from "../character/deathPose.ts";
 import { FootGrounding } from "../character/footGrounding.ts";
 import { FIRING_READY_SECONDS, WeaponPose } from "../character/weaponPose.ts";
 import type { ImpactEffects } from "../combat/ImpactEffects.ts";
-import { MuzzleFlash } from "../combat/MuzzleFlash.ts";
+import type { MuzzleFlash, MuzzleFlashes } from "../combat/MuzzleFlash.ts";
 import { createRifleModel, type RifleModel } from "../combat/RifleModel.ts";
 import { createRemotePose, type EntityInterpolator, type PlaybackMode } from "../net/Interpolator.ts";
 import { NameTag } from "../ui/NameTag.ts";
@@ -66,7 +66,8 @@ export class RemotePlayer {
 
   private rifle: RifleModel | null = null;
   private weaponPose: WeaponPose | null = null;
-  private readonly flash = new MuzzleFlash();
+  private readonly flashes: MuzzleFlashes;
+  private flash: MuzzleFlash | null = null;
   private readonly muzzleWorld = new THREE.Vector3();
   private crouchBlend = 0;
   private death: DeathPose | null = null;
@@ -79,9 +80,13 @@ export class RemotePlayer {
   private shots = 0;
   private deathYaw: number | null = null;
 
-  /** @param freeWay How far the map lets a body fall. Open ground without it. */
-  constructor(playerId: number, displayName: string, freeWay: FreeWay = (_from, _direction, distance) => distance) {
+  /**
+   * @param flashes What draws everyone's muzzle flashes.
+   * @param freeWay How far the map lets a body fall. Open ground without it.
+   */
+  constructor(playerId: number, displayName: string, flashes: MuzzleFlashes, freeWay: FreeWay = (_from, _direction, distance) => distance) {
     this.playerId = playerId;
+    this.flashes = flashes;
     this.freeWay = freeWay;
     this.object.name = `remote-player-${playerId}`;
     this.object.visible = false;
@@ -182,7 +187,7 @@ export class RemotePlayer {
     // The same rifle, socket and arm solve as the local player's.
     const rifle = createRifleModel();
     (asset.rig?.weaponSocket ?? asset.root).add(rifle.root);
-    rifle.muzzle.add(this.flash.object);
+    this.flash = this.flashes.add(rifle.muzzle);
     this.rifle = rifle;
     if (asset.rig !== null) {
       this.grounding = new FootGrounding(asset.rig);
@@ -194,21 +199,22 @@ export class RemotePlayer {
 
   /**
    * Draws a shot this player fired (`S_COMBAT` SHOT): flash, kick and a tracer
-   * from their rifle to where the server says it stopped.
+   * from their rifle to where the server says it stopped, and what it did there
+   * if that is the map.
    */
-  showShot(end: Readonly<Vec3>, effects: ImpactEffects, impactNormal: Readonly<Vec3> | null): void {
+  showShot(end: Readonly<Vec3>, effects: ImpactEffects, struckMap: boolean): void {
     this.shots += 1;
-    this.flash.trigger(ASSAULT_RIFLE.muzzleFlashSeconds);
+    this.flash?.trigger(ASSAULT_RIFLE.muzzleFlashSeconds);
     this.kick = 1;
     this.sinceShot = 0;
     if (this.rifle !== null) {
-      this.object.updateWorldMatrix(true, true);
+      // Brings what it hangs from up to date with it, and none of the rest of the body.
       this.rifle.muzzle.getWorldPosition(this.muzzleWorld);
     } else {
       this.muzzleWorld.set(this.pose.position.x, this.pose.position.y + PLAYER_CONFIG.standHeight * 0.8, this.pose.position.z);
     }
     effects.spawnTracer(this.muzzleWorld, end);
-    if (impactNormal !== null) effects.spawnImpact(end, impactNormal, false);
+    if (struckMap) effects.strikeMap(end, this.muzzleWorld);
   }
 
   /**
@@ -248,7 +254,7 @@ export class RemotePlayer {
     this.object.position.set(pose.position.x, pose.position.y, pose.position.z);
     this.object.rotation.y = pose.yaw;
     this.object.visible = true;
-    this.flash.update(dt);
+    this.flash?.update(dt);
     // Dead: thrown down where they stood, no name over them (`deathPose.ts`, as
     // the local player is drawn).
     const dead = pose.health <= 0;
@@ -305,7 +311,7 @@ export class RemotePlayer {
     this.object.removeFromParent();
     this.animation?.dispose();
     this.rifle?.dispose();
-    this.flash.dispose();
+    if (this.flash !== null) this.flashes.remove(this.flash);
     this.asset?.dispose();
     this.tag.dispose();
   }
