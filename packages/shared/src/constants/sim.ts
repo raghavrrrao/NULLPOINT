@@ -21,3 +21,13 @@ export const MAX_STEPS_PER_FRAME = 5;
 
 /** Frame deltas above this are treated as a stall and clamped, seconds. */
 export const MAX_FRAME_DELTA = 0.25;
+
+/**
+ * Most players one room — one match — admits (`PROJECT.md` Q1, decided
+ * 2026-12-19). The server refuses the next handshake with `REASON_ROOM_FULL`.
+ *
+ * Must stay at or below the protocol's own ceiling,
+ * `MAX_FULL_SNAPSHOT_ENTITIES` (247): past that, a FULL snapshot no longer fits
+ * in one frame. A unit test holds the two together.
+ */
+export const MAX_PLAYERS_PER_ROOM = 8;

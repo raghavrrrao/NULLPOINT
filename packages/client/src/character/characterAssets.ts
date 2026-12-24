@@ -15,15 +15,18 @@
  * Imports are listed explicitly rather than globbed: the texture directory also
  * holds variants for other characters and other engines, and a glob would ship
  * about 13 MB of images this character never references.
+ *
+ * The five large textures are the 1024 × 1024 copies that `npm run assets` makes;
+ * their 2048 × 2048 originals stay in `assets/source/textures/`.
  */
 
 import gltfUrl from "../../../../assets/source/models/Superhero_Male_FullBody.gltf?url";
 import binUrl from "../../../../assets/source/models/Superhero_Male_FullBody.bin?url";
-import bodyBaseColorUrl from "../../../../assets/source/textures/T_Superhero_Male_Dark.png?url";
-import bodyNormalUrl from "../../../../assets/source/textures/T_Superhero_Male_Normal.png?url";
-import bodyRoughnessUrl from "../../../../assets/source/textures/T_Superhero_Male_Roughness.png?url";
-import hairBaseColorUrl from "../../../../assets/source/textures/T_Hair_1_BaseColor.png?url";
-import hairNormalUrl from "../../../../assets/source/textures/T_Hair_1_Normal.png?url";
+import bodyBaseColorUrl from "../../../../assets/build/textures/T_Superhero_Male_Dark.png?url";
+import bodyNormalUrl from "../../../../assets/build/textures/T_Superhero_Male_Normal.png?url";
+import bodyRoughnessUrl from "../../../../assets/build/textures/T_Superhero_Male_Roughness.png?url";
+import hairBaseColorUrl from "../../../../assets/build/textures/T_Hair_1_BaseColor.png?url";
+import hairNormalUrl from "../../../../assets/build/textures/T_Hair_1_Normal.png?url";
 import eyeBaseColorUrl from "../../../../assets/source/textures/T_Eye_Brown.png?url";
 import eyeNormalUrl from "../../../../assets/source/textures/T_Eye_Normal.png?url";
 

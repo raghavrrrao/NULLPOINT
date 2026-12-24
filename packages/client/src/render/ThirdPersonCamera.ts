@@ -4,14 +4,27 @@ import * as THREE from "three";
 import { CAMERA_CONFIG, clamp, damp, wrapAngle } from "@nullpoint/shared";
 
 import type { PhysicsWorld } from "../physics/PhysicsWorld.ts";
+import { CameraCollision } from "./cameraCollision.ts";
 
 const config = CAMERA_CONFIG;
 
+/** Rate at which the measured motion of the character is smoothed, per second. */
+const MOTION_SMOOTHING = 30;
+/** Rate at which a turn of the view is taken to have died down, per second. It is seen to begin at once. */
+const TURN_SETTLING = 12;
+/** Fastest the character is taken to move, m/s: above a sprint, below a correction snapping them. */
+const MOTION_LIMIT = 10;
+/** Radius of the character's trunk, m, for how close the camera is to it. */
+const TRUNK_RADIUS = 0.25;
+
 /**
- * Ceiling on pitch after the collision lift is added, radians (~77°).
- * At 90° the boom is directly overhead and `lookAt` has no usable up vector.
+ * How fast the view is turning, from this frame's `measured` rate. Up at once,
+ * because a wall may be a tenth of a second away; down gradually, because a
+ * mouse reports unevenly and one quiet frame is not a stop.
  */
-const MAX_EFFECTIVE_PITCH = 1.35;
+function turnRate(rate: number, measured: number, dt: number): number {
+  return Math.abs(measured) > Math.abs(rate) ? measured : damp(rate, measured, TURN_SETTLING, dt);
+}
 
 /**
  * Over-the-shoulder third-person camera.
@@ -20,10 +33,14 @@ const MAX_EFFECTIVE_PITCH = 1.35;
  * this is the authority on "where is forward" (`ARCHITECTURE.md` §4.2). The
  * character never drives the camera; the camera never drives the character's
  * position.
+ *
+ * The view always points exactly where the player aims. Walls only ever move
+ * the camera (`cameraCollision.ts`), and it reports when it has come so close
+ * to the character that they should be drawn faded ({@link characterOpacity}).
  */
 export class ThirdPersonCamera {
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly physics: PhysicsWorld;
+  private readonly collision: CameraCollision;
 
   private yawAngle = 0;
   private pitchAngle = -0.12;
@@ -32,33 +49,29 @@ export class ThirdPersonCamera {
   private readonly pivot = new THREE.Vector3();
   private pivotInitialised = false;
 
-  /** Current boom length after collision, eased outward on release. */
-  private currentDistance = config.distance;
+  /** How the character and the view are moving, smoothed, for the collision to look ahead with. */
+  private readonly motion = { x: 0, y: 0, z: 0, yawRate: 0, pitchRate: 0 };
+  private readonly last = { x: 0, z: 0, yaw: 0, pitch: 0, pivotHeight: 0 };
 
-  private readonly desiredPosition = new THREE.Vector3();
-  private readonly offsetDirection = new THREE.Vector3();
-
-  /**
-   * The player's collider, excluded from the collision sweep.
-   *
-   * The sweep starts at the pivot, which is *inside* the character, so without
-   * excluding it the camera collides with the player it is following.
-   */
-  private ignoredCollider: RAPIER.Collider | undefined;
+  /** What the collision is asked for each frame, reused. */
+  private readonly framing = {
+    feet: { x: 0, y: 0, z: 0 },
+    pivot: this.pivot,
+    pivotHeight: 0,
+    yaw: 0,
+    pitch: 0,
+    shoulder: 0,
+    distance: 0,
+    maxRise: 0,
+  };
+  private opacity = 1;
 
   constructor(camera: THREE.PerspectiveCamera, physics: PhysicsWorld) {
     this.camera = camera;
-    this.physics = physics;
+    this.collision = new CameraCollision(physics);
+    // Yaw, then pitch, as the look input is: never a roll.
+    camera.rotation.order = "YXZ";
   }
-
-  /**
-   * Extra pitch added when geometry compresses the boom, radians.
-   *
-   * Kept separate from `pitchAngle` so the player's own look input is never
-   * altered by collision — releasing the obstruction restores exactly the view
-   * they were holding.
-   */
-  private collisionLift = 0;
 
   /**
    * Aim blend, 0 = hip, 1 = fully aimed. Drives boom length, shoulder offset,
@@ -77,9 +90,17 @@ export class ThirdPersonCamera {
   private recoilPitch = 0;
   private recoilYaw = 0;
 
-  /** Excludes a collider — the followed character — from camera collision. */
+  /** Radians of look per pixel of mouse movement, per axis. */
+  private horizontalSensitivity = config.sensitivity;
+  private verticalSensitivity = config.sensitivity;
+
+  /**
+   * Excludes a collider — the followed character — from camera collision. The
+   * sweeps start at the pivot, which is *inside* the character, so without this
+   * the camera collides with the player it is following.
+   */
   ignoreCollider(collider: RAPIER.Collider): void {
-    this.ignoredCollider = collider;
+    this.collision.ignore(collider);
   }
 
   /** Requests the aim framing. Blended over several frames, never snapped. */
@@ -128,17 +149,6 @@ export class ThirdPersonCamera {
     return clamp(this.pitchAngle - this.recoilPitch, config.minPitch, config.maxPitch);
   }
 
-  /** Points the boom from the pivot toward the camera at `pitch`. */
-  private setDirection(pitch: number): void {
-    const yaw = this.viewYawUnbounded;
-    const cosPitch = Math.cos(pitch);
-    this.offsetDirection.set(
-      Math.sin(yaw) * cosPitch,
-      Math.sin(pitch),
-      Math.cos(yaw) * cosPitch,
-    );
-  }
-
   /**
    * Accumulated horizontal look, radians. **Unbounded and never reset.**
    *
@@ -155,6 +165,25 @@ export class ThirdPersonCamera {
     return this.pitchAngle;
   }
 
+  /** Sets the look sensitivity, radians per pixel, horizontal and vertical. */
+  setLookSensitivity(horizontal: number, vertical: number): void {
+    this.horizontalSensitivity = horizontal;
+    this.verticalSensitivity = vertical;
+  }
+
+  /** Radians per pixel, per axis. Development hook. */
+  get lookSensitivity(): { horizontal: number; vertical: number } {
+    return { horizontal: this.horizontalSensitivity, vertical: this.verticalSensitivity };
+  }
+
+  /**
+   * Turns the view by an angle, radians — for the game placing the view, as on
+   * spawn. Positive turns left, matching yaw. Not scaled by sensitivity.
+   */
+  turnBy(radians: number): void {
+    this.yawAngle += radians;
+  }
+
   /**
    * Applies raw pointer-lock mouse movement, in pixels.
    *
@@ -167,9 +196,9 @@ export class ThirdPersonCamera {
   applyMouseDelta(deltaX: number, deltaY: number): void {
     // Deliberately not wrapped. Horizontal look is unlimited: it accumulates for
     // as long as the player keeps moving the mouse, in either direction.
-    this.yawAngle -= deltaX * config.sensitivity;
+    this.yawAngle -= deltaX * this.horizontalSensitivity;
     this.pitchAngle = clamp(
-      this.pitchAngle + deltaY * config.sensitivity,
+      this.pitchAngle + deltaY * this.verticalSensitivity,
       config.minPitch,
       config.maxPitch,
     );
@@ -197,142 +226,122 @@ export class ThirdPersonCamera {
       this.camera.updateProjectionMatrix();
     }
 
-    const goalX = targetX;
     const goalY = targetY + pivotHeight + config.aimPivotLift * t;
-    const goalZ = targetZ;
+    this.measureMotion(targetX, targetZ, dt);
 
     if (!this.pivotInitialised) {
-      this.pivot.set(goalX, goalY, goalZ);
+      this.pivot.set(targetX, goalY, targetZ);
       this.pivotInitialised = true;
     } else {
+      // Vertically the pivot follows more loosely than across the ground, so the
+      // view climbs stairs instead of jumping with each step; the cap keeps a
+      // fall or a jump from leaving the character out of frame.
+      const before = this.pivot.y;
+      const pivotY = damp(before, goalY, config.verticalFollowDamp, dt);
       this.pivot.set(
-        damp(this.pivot.x, goalX, config.followDamp, dt),
-        damp(this.pivot.y, goalY, config.followDamp, dt),
-        damp(this.pivot.z, goalZ, config.followDamp, dt),
+        damp(this.pivot.x, targetX, config.followDamp, dt),
+        clamp(pivotY, goalY - config.maxVerticalLag, goalY + config.maxVerticalLag),
+        damp(this.pivot.z, targetZ, config.followDamp, dt),
       );
+      this.motion.y = dt > 0 ? (this.pivot.y - before) / dt : 0;
     }
 
-    // Over-the-shoulder lateral shift, perpendicular to the boom on the XZ plane.
-    const viewYaw = this.viewYawUnbounded;
-    const rightX = Math.cos(viewYaw);
-    const rightZ = -Math.sin(viewYaw);
-    const shoulderX = rightX * shoulderOffset;
-    const shoulderZ = rightZ * shoulderOffset;
-
-    const originX = this.pivot.x + shoulderX;
-    const originY = this.pivot.y;
-    const originZ = this.pivot.z + shoulderZ;
-
-    // Sweep the boom the player actually asked for, at their own pitch.
-    const viewPitch = this.viewPitch;
-    this.setDirection(viewPitch);
-    const nominalAllowed = this.resolveCollision(originX, originY, originZ, baseDistance);
-
-    // Decide the lift from the *nominal* sweep, never from the lifted one. The
-    // lifted boom finds more room, which would immediately argue for less lift,
-    // which would find less room — a pumping loop. Measuring the unlifted boom
-    // keeps the input to this decision independent of its own output.
-    // The comfort threshold is capped by the boom length actually wanted. Aiming
-    // deliberately shortens the boom to 2.1 m; measured against a fixed 2.4 m
-    // that looked like an obstruction, so the anti-corner lift fired on every
-    // aim and tilted the view 13° up — throwing the shot off the crosshair.
-    const comfortable = Math.min(config.comfortableDistance, baseDistance);
-    const span = comfortable - config.minDistance;
-    const shortfall = span > 1e-6 ? clamp((comfortable - nominalAllowed) / span, 0, 1) : 0;
-    // Aim at an absolute pitch, not an offset: when the player looks up their
-    // own pitch already points the boom downward into the floor behind them, and
-    // adding a constant would leave it there.
-    const liftTarget = Math.max(0, config.cornerPitch - viewPitch) * shortfall;
-    this.collisionLift = damp(this.collisionLift, liftTarget, config.liftDamp, dt);
-
-    let allowed = nominalAllowed;
-    if (this.collisionLift > 1e-3) {
-      // Clamped short of vertical: at 90° the boom is directly overhead and
-      // `lookAt` loses its up vector.
-      this.setDirection(Math.min(viewPitch + this.collisionLift, MAX_EFFECTIVE_PITCH));
-      allowed = this.resolveCollision(originX, originY, originZ, baseDistance);
-    }
-
-    // Pull in immediately when blocked, ease back out when clear: the reverse
-    // makes the camera pop through the wall it has just cleared.
-    this.currentDistance =
-      allowed < this.currentDistance
-        ? allowed
-        : damp(this.currentDistance, allowed, config.reboundDamp, dt);
-
-    this.desiredPosition.set(
-      originX + this.offsetDirection.x * this.currentDistance,
-      originY + this.offsetDirection.y * this.currentDistance,
-      originZ + this.offsetDirection.z * this.currentDistance,
+    // How far into a crouch the character is, from the height the pivot was given.
+    const crouch = clamp(
+      (config.pivotHeight - pivotHeight) / (config.pivotHeight - config.crouchPivotHeight),
+      0,
+      1,
     );
+    const { framing } = this;
+    framing.feet.x = targetX;
+    framing.feet.y = targetY;
+    framing.feet.z = targetZ;
+    // On the way into a crouch, where it ends rather than how far it has got.
+    const sinking = pivotHeight < this.last.pivotHeight - 1e-4;
+    framing.pivotHeight = (sinking ? config.crouchPivotHeight : pivotHeight) + config.aimPivotLift * t;
+    this.last.pivotHeight = pivotHeight;
+    framing.yaw = this.viewYawUnbounded;
+    framing.pitch = this.viewPitch;
+    framing.shoulder = shoulderOffset;
+    framing.distance = baseDistance;
+    framing.maxRise = config.maxRise + (config.crouchMaxRise - config.maxRise) * crouch;
+    this.collision.place(framing, this.motion, dt);
+    const { x, y, z } = this.collision.position;
+    this.camera.position.set(x, y, z);
 
-    this.camera.position.copy(this.desiredPosition);
+    // Orientation is the player's yaw and pitch and nothing else: not "look at
+    // the pivot", which with a shoulder offset depends on the boom length, and
+    // not tilted to keep the character in frame, which turned the view up to
+    // 69° off the aim beside a wall. Screen centre must mean the aim direction,
+    // because that is what every shot is traced along — by the server, too,
+    // which knows only the player's aim.
+    this.camera.rotation.set(-framing.pitch, framing.yaw, 0);
 
-    // Orientation comes from yaw and pitch directly, never from looking at the
-    // pivot. With a lateral shoulder offset, "look at the pivot" makes the view
-    // direction depend on boom length — so entering aim, which shortens the boom
-    // and widens the offset, silently rotated the crosshair off whatever the
-    // player had it on. Screen centre must mean the aim direction and nothing
-    // else, because that is what hitscan traces along.
-    //
-    // The collision lift is folded in so that when the boom climbs over the
-    // character while cornered, the view tilts down to keep them in frame.
-    this.camera.rotation.order = "YXZ";
-    this.camera.rotation.set(-(this.viewPitch + this.collisionLift), this.viewYawUnbounded, 0);
+    this.opacity = this.opacityNear(targetX, targetY, targetZ, pivotHeight);
   }
 
-  /**
-   * Sphere-casts from the pivot along the boom and returns the distance the
-   * camera may use.
-   *
-   * A sphere rather than a ray, because a ray squeezes through the gap between
-   * two colliders and lets the near plane clip into geometry.
-   *
-   * The result is never raised back up toward a preferred distance. Only
-   * `minDistance` floors it, and only as a degenerate-case stop — anything more
-   * would place the camera behind the surface the sweep just found, which is
-   * how a "minimum distance" turns into seeing through walls.
-   */
-  private resolveCollision(
-    originX: number,
-    originY: number,
-    originZ: number,
-    maxDistance: number,
-  ): number {
-    const hit = this.physics.sweepSphere(
-      { x: originX, y: originY, z: originZ },
-      { x: this.offsetDirection.x, y: this.offsetDirection.y, z: this.offsetDirection.z },
-      config.collisionRadius,
-      maxDistance,
-      this.ignoredCollider,
-    );
+  /** Tracks how the character and the view are moving, from where they were last frame. */
+  private measureMotion(targetX: number, targetZ: number, dt: number): void {
+    const { motion, last } = this;
+    if (!this.pivotInitialised || dt <= 0) {
+      motion.x = 0;
+      motion.y = 0;
+      motion.z = 0;
+      motion.yawRate = 0;
+      motion.pitchRate = 0;
+    } else {
+      let x = (targetX - last.x) / dt;
+      let z = (targetZ - last.z) / dt;
+      const speed = Math.hypot(x, z);
+      if (speed > MOTION_LIMIT) {
+        x *= MOTION_LIMIT / speed;
+        z *= MOTION_LIMIT / speed;
+      }
+      motion.x = damp(motion.x, x, MOTION_SMOOTHING, dt);
+      motion.z = damp(motion.z, z, MOTION_SMOOTHING, dt);
+      // The player's own look, without recoil: a kick is over before it matters.
+      motion.yawRate = turnRate(motion.yawRate, (this.yawAngle - last.yaw) / dt, dt);
+      motion.pitchRate = turnRate(motion.pitchRate, (this.pitchAngle - last.pitch) / dt, dt);
+    }
+    last.x = targetX;
+    last.z = targetZ;
+    last.yaw = this.yawAngle;
+    last.pitch = this.pitchAngle;
+  }
 
-    if (hit === null) return maxDistance;
-
-    // The floor is itself capped by the contact distance. `minDistance` only
-    // stops a degenerate near-zero boom putting the camera at the pivot; it must
-    // never be able to place the camera *beyond* what the sweep just hit, which
-    // is what pushes it through a wall when the player is cornered.
-    const floor = Math.min(config.minDistance, Math.max(hit.distance, 0));
-    return clamp(hit.distance - config.collisionPadding, floor, maxDistance);
+  /** How solid to draw the character, from how near the camera is to their trunk. */
+  private opacityNear(feetX: number, feetY: number, feetZ: number, pivotHeight: number): number {
+    const at = this.camera.position;
+    const height = clamp(at.y, feetY, feetY + pivotHeight);
+    const gap = Math.hypot(at.x - feetX, at.y - height, at.z - feetZ) - TRUNK_RADIUS;
+    const solid = clamp((gap - config.fadeEnd) / (config.fadeStart - config.fadeEnd), 0, 1);
+    return solid * solid * (3 - 2 * solid);
   }
 
   /** Places the camera without smoothing. Used on spawn so frame one is correct. */
   snapTo(targetX: number, targetY: number, targetZ: number, pivotHeight: number): void {
     this.pivotInitialised = false;
-    this.currentDistance = config.distance;
-    this.collisionLift = 0;
+    this.collision.reset();
     this.aimBlend = this.aimHeld ? 1 : 0;
     this.update(targetX, targetY, targetZ, pivotHeight, 1);
   }
 
   /** Current boom length in metres, after collision. Development hook. */
   get boomDistance(): number {
-    return this.currentDistance;
+    return this.collision.placed.distance;
   }
 
-  /** Extra pitch currently added by collision, radians. Development hook. */
-  get lift(): number {
-    return this.collisionLift;
+  /** How far a wall has raised the camera above its pivot, metres. Development hook. */
+  get rise(): number {
+    return this.collision.placed.rise;
+  }
+
+  /**
+   * How solid the followed character should be drawn on this player's own
+   * screen: 1 normally, falling to 0 as a wall pushes the camera up against
+   * them, so that they never fill the view.
+   */
+  get characterOpacity(): number {
+    return this.opacity;
   }
 }

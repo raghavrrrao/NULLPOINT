@@ -21,13 +21,15 @@ import {
   type WeaponDefinition,
   type WeaponInput,
   type WeaponRuntime,
+  type WeaponTickResult,
 } from "@nullpoint/shared";
 
 import { GameSound, type AudioSystem } from "../audio/AudioSystem.ts";
 import { PhysicsWorld, type RayHit } from "../physics/PhysicsWorld.ts";
+import type { SurfaceMap } from "../world/SurfaceMap.ts";
 import type { DamageableRegistry } from "./DamageableRegistry.ts";
 import { ImpactEffects } from "./ImpactEffects.ts";
-import { MuzzleFlash } from "./MuzzleFlash.ts";
+import { MuzzleFlashes, type MuzzleFlash } from "./MuzzleFlash.ts";
 import { createRifleModel, type RifleModel } from "./RifleModel.ts";
 
 /** What the most recent shot did. Drives the HUD and the debug readout. */
@@ -47,9 +49,19 @@ export interface WeaponSystemOptions {
   /** Collider to ignore when tracing — the shooter's own capsule. */
   readonly ignoreCollider: RAPIER.Collider;
   readonly definition?: WeaponDefinition;
+  /** The map's, for what a shot does to it. */
+  readonly surfaces?: SurfaceMap;
   /** Seed for spread and recoil variation. Fixed so runs are reproducible. */
   readonly seed?: number;
+  /**
+   * The weapon state to show. In networked play it is the predicted weapon's
+   * (`WeaponPrediction`), and this class only presents it: see {@link WeaponSystem.presentShot}.
+   */
+  readonly runtime?: WeaponRuntime;
 }
+
+/** Longer than the server takes to answer for a shot, seconds. */
+const MARK_DELAY_SECONDS = 1;
 
 /**
  * Resolves firing: input in, hitscan and feedback out.
@@ -73,6 +85,8 @@ export class WeaponSystem {
   private readonly model: RifleModel;
   private readonly muzzleFlash: MuzzleFlash;
   readonly effects: ImpactEffects;
+  /** Everyone's. */
+  readonly flashes = new MuzzleFlashes();
 
   private readonly random: Random;
 
@@ -110,6 +124,8 @@ export class WeaponSystem {
   private aimTargetId = "";
 
   private kickBack = 0;
+  /** Not `runtime.timeSinceShot`: in networked play that runs on with every replayed command. */
+  private sinceShot = Number.POSITIVE_INFINITY;
 
   constructor(
     physics: PhysicsWorld,
@@ -123,17 +139,16 @@ export class WeaponSystem {
     this.ignoreCollider = options.ignoreCollider;
     this.definition = options.definition ?? ASSAULT_RIFLE;
 
-    this.runtime = createWeaponRuntime(this.definition);
+    this.runtime = options.runtime ?? createWeaponRuntime(this.definition);
     this.recoil = createRecoilState();
     this.random = createRandom(options.seed ?? 0x5eed);
 
     this.model = createRifleModel();
     options.attachTo.add(this.model.root);
 
-    this.muzzleFlash = new MuzzleFlash();
-    this.model.muzzle.add(this.muzzleFlash.object);
+    this.muzzleFlash = this.flashes.add(this.model.muzzle);
 
-    this.effects = new ImpactEffects();
+    this.effects = new ImpactEffects(options.surfaces);
   }
 
   /** Hand targets on the weapon, for the character's arm IK. */
@@ -188,22 +203,68 @@ export class WeaponSystem {
     this.weaponInput.reloadPressed = reloadPressed;
     this.weaponInput.aimHeld = aimHeld;
 
-    recoverRecoil(this.recoil, this.definition.recoil, dt);
-    this.kickBack = Math.max(0, this.kickBack - dt * 6);
+    this.settle(dt);
 
     // Resolve what the crosshair is over before firing, so the HUD can name it
     // even when the trigger is not down.
     this.resolveAimPoint(cameraPosition, cameraDirection);
 
     const result = stepWeapon(this.runtime, this.weaponInput, dt, this.definition);
-
-    if (result.reloadStarted) this.audio.play(GameSound.ReloadStart);
-    if (result.reloadCompleted) this.audio.play(GameSound.ReloadEnd);
-    if (result.dryFired) this.audio.play(GameSound.WeaponDryFire);
-
+    this.playStepSounds(result);
     for (let i = 0; i < result.shotsFired; i++) {
       this.resolveShot();
     }
+  }
+
+  /** Recoil and kick recover. Once per fixed tick, whoever steps the weapon. */
+  settle(dt: number): void {
+    recoverRecoil(this.recoil, this.definition.recoil, dt);
+    this.kickBack = Math.max(0, this.kickBack - dt * 6);
+    this.sinceShot += dt;
+  }
+
+  playStepSounds(result: Readonly<WeaponTickResult>): void {
+    if (result.reloadStarted) this.audio.play(GameSound.ReloadStart);
+    if (result.reloadCompleted) this.audio.play(GameSound.ReloadEnd);
+    if (result.dryFired) this.audio.play(GameSound.WeaponDryFire);
+  }
+
+  /**
+   * Draws one predicted shot in networked play: flash, kick, recoil, sound, and
+   * a tracer from the rifle to where the shot is predicted to stop. Whether it
+   * hit anyone is the server's to say, so nothing is damaged and no marker
+   * shows.
+   *
+   * Nothing here outlasts a moment: the mark is {@link markShot}'s.
+   *
+   * @param struckMap Whether it is predicted to be the map that stops it.
+   */
+  presentShot(end: Readonly<Vec3>, struckMap: boolean): void {
+    this.model.muzzle.getWorldPosition(this.muzzleWorld);
+    this.fireFeedback();
+    this.effects.spawnTracer(this.muzzleWorld, end);
+    if (struckMap) this.effects.showImpact(end, this.muzzleWorld);
+    this.lastShot.hit = struckMap;
+    this.lastShot.onTarget = false;
+    this.lastShot.targetId = "";
+    this.lastShot.damage = 0;
+    this.lastShot.killed = false;
+    this.lastShot.distance = Math.hypot(end.x - this.muzzleWorld.x, end.y - this.muzzleWorld.y, end.z - this.muzzleWorld.z);
+  }
+
+  /** Marks the map where the server says one of the player's shots struck it. */
+  markShot(end: Readonly<Vec3>): void {
+    // It came from where the latest was drawn from, or very near. One that was never drawn: from here.
+    if (this.sinceShot > MARK_DELAY_SECONDS) this.model.muzzle.getWorldPosition(this.muzzleWorld);
+    this.effects.mark(end, this.muzzleWorld);
+  }
+
+  private fireFeedback(): void {
+    this.muzzleFlash.trigger(this.definition.muzzleFlashSeconds);
+    this.kickBack = 1;
+    this.sinceShot = 0;
+    applyShotRecoil(this.recoil, this.definition.recoil, this.random);
+    this.audio.play(GameSound.WeaponFire);
   }
 
   /**
@@ -291,10 +352,7 @@ export class WeaponSystem {
       this.ignoreCollider,
     );
 
-    this.muzzleFlash.trigger(this.definition.muzzleFlashSeconds);
-    this.kickBack = 1;
-    applyShotRecoil(this.recoil, this.definition.recoil, this.random);
-    this.audio.play(GameSound.WeaponFire);
+    this.fireFeedback();
 
     this.lastShot.hit = hit !== null;
     this.lastShot.onTarget = false;
@@ -317,7 +375,8 @@ export class WeaponSystem {
     const onTarget = damageable !== null && damageable.isAlive;
 
     this.effects.spawnTracer(this.muzzleWorld, hit.point);
-    this.effects.spawnImpact(hit.point, hit.normal, onTarget);
+    if (onTarget) this.effects.strikeTarget(hit.point, hit.normal);
+    else this.effects.strikeMap(hit.point, this.muzzleWorld);
 
     if (damageable === null) return;
 
@@ -360,6 +419,11 @@ export class WeaponSystem {
     this.model.root.rotation.x = this.kickBack * 0.16;
   }
 
+  /** Since the last round was drawn, seconds. */
+  get secondsSinceShot(): number {
+    return this.sinceShot;
+  }
+
   get muzzleFlashVisible(): boolean {
     return this.muzzleFlash.isVisible;
   }
@@ -392,7 +456,7 @@ export class WeaponSystem {
   dispose(): void {
     this.model.root.removeFromParent();
     this.model.dispose();
-    this.muzzleFlash.dispose();
+    this.flashes.dispose();
     this.effects.dispose();
   }
 }

@@ -107,6 +107,76 @@ export interface ArmMetrics {
 /** Direction a limb bone points at rest, in its own local space. */
 export type RestDirection = THREE.Vector3;
 
+/** One joint of a finger, which closes by turning about its own axis from its rest pose. */
+export interface FingerJoint {
+  readonly bone: THREE.Object3D;
+  readonly rest: THREE.Quaternion;
+  readonly finger: Finger;
+  /** 0 at the knuckle, 1 and 2 further out. */
+  readonly index: number;
+}
+
+export type Finger = "thumb" | "index" | "middle" | "ring" | "pinky";
+
+/** One arm, from the shoulder blade to the fingers. */
+export interface ArmRig {
+  /**
+   * The shoulder girdle: what lets a shoulder reach forward. `null` where the
+   * skeleton has none, and then the arm reaches as far as it reaches.
+   */
+  readonly clavicle: THREE.Object3D | null;
+  /** The elbow's axis in the upper arm's own space: a positive turn folds the forearm. */
+  readonly hinge: THREE.Vector3;
+  /** Middle of the palm's skin, in the hand bone's own space: what touches a grip. */
+  readonly palm: THREE.Vector3;
+  /**
+   * From the hand bone's axes to a grip's: −Z along the fingers, +Y toward the
+   * thumb. The palm then faces −X on a right hand and +X on a left one.
+   */
+  readonly toGrip: THREE.Quaternion;
+  /** Empty for a hand without fingers. */
+  readonly fingers: readonly FingerJoint[];
+  /** The axis every finger joint closes about, in its own space. */
+  readonly fingerAxis: THREE.Vector3;
+}
+
+/** A bone that is posed about the character's own axes, whichever way its own ones lie. */
+export interface TurnedBone {
+  readonly bone: THREE.Object3D;
+  /** Its rotation in the pose the model was authored in. */
+  readonly rest: THREE.Quaternion;
+  /** The character's right, in the bone's rest frame: a positive turn about it tips the bone back. */
+  readonly right: THREE.Vector3;
+  /** The character's front, in the bone's rest frame: where the bone faces. */
+  readonly front: THREE.Vector3;
+}
+
+/** How far a bone is tipped from its rest pose, radians, positive back. */
+export interface Lean {
+  /** Standing, with the aim level. */
+  readonly level: number;
+  /** Added per radian that the aim rises. */
+  readonly follow: number;
+  /** Added in a full crouch. */
+  readonly crouch: number;
+}
+
+/** The upper body: what twists and leans toward the aim. */
+export interface TorsoRig {
+  readonly chest: TurnedBone;
+  /** `null` where the skeleton has no neck. */
+  readonly neck: TurnedBone | null;
+  readonly head: TurnedBone;
+  /** How this skeleton carries itself behind a rifle. The hit volumes are fitted to it (`PROJECT.md` A-16). */
+  readonly posture: Posture;
+}
+
+export interface Posture {
+  readonly chest: Lean;
+  readonly neck: Lean;
+  readonly head: Lean;
+}
+
 export interface HumanoidRig {
   /** Character origin, at the feet. Position and yaw are applied to this. */
   readonly root: THREE.Group;
@@ -131,6 +201,8 @@ export interface HumanoidRig {
    * takes it per chain rather than assuming one convention.
    */
   readonly restDirection: RestDirection;
+  readonly arms: { readonly right: ArmRig; readonly left: ArmRig };
+  readonly torso: TorsoRig;
   dispose(): void;
 }
 
@@ -221,10 +293,43 @@ export function createHumanoidRig(): HumanoidRig {
     },
     // This rig's limbs hang downward from their joints.
     restDirection: new THREE.Vector3(0, -1, 0),
+    // Mitts, hanging with the palms inward and the thumbs forward.
+    arms: { right: mitt(-1), left: mitt(1) },
+    torso: { chest: turnedBone(bones.Chest), neck: null, head: turnedBone(bones.Head), posture: UPRIGHT },
     dispose(): void {
       for (const geometry of geometries) geometry.dispose();
       for (const material of materials) material.dispose();
     },
+  };
+}
+
+/** The placeholder stands straight, and takes the whole aim in its chest and head. */
+const UPRIGHT: Posture = {
+  chest: { level: 0, follow: 0.5, crouch: 0 },
+  neck: { level: 0, follow: 0, crouch: 0 },
+  head: { level: 0, follow: 0.35, crouch: 0 },
+};
+
+/** Reads a bone's rest pose. Call before anything has posed the skeleton, with the character facing −Z. */
+export function turnedBone(bone: THREE.Object3D): TurnedBone {
+  const toBone = bone.getWorldQuaternion(new THREE.Quaternion()).invert();
+  return {
+    bone,
+    rest: bone.quaternion.clone(),
+    right: new THREE.Vector3(1, 0, 0).applyQuaternion(toBone),
+    front: new THREE.Vector3(0, 0, -1).applyQuaternion(toBone),
+  };
+}
+
+/** @param inward Which way along X the palm faces. */
+function mitt(inward: 1 | -1): ArmRig {
+  return {
+    clavicle: null,
+    hinge: new THREE.Vector3(1, 0, 0),
+    palm: new THREE.Vector3(inward * 0.043, -0.05, 0),
+    toGrip: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2),
+    fingers: [],
+    fingerAxis: new THREE.Vector3(1, 0, 0),
   };
 }
 

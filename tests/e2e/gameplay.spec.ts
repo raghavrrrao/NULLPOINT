@@ -2,6 +2,7 @@ import { CAMERA_CONFIG } from "../../packages/shared/src/constants/camera.ts";
 
 import { expect, test } from "@playwright/test";
 
+import { PLAYER_CONFIG } from "../../packages/shared/src/index.ts";
 import {
   ConsoleWatcher,
   applyMouseDelta,
@@ -9,6 +10,7 @@ import {
   frames,
   holdKey,
   horizontalDistance,
+  pixelsFor,
   recordFrames,
   settle,
   snapshot,
@@ -80,7 +82,7 @@ test.describe("movement", () => {
     // must now travel along a different world axis.
     await settle(page);
     const beforeTurn = await snapshot(page);
-    await applyMouseDelta(page, Math.PI / 2 / 0.0022, 0);
+    await applyMouseDelta(page, pixelsFor(Math.PI / 2), 0);
     await frames(page, 3);
 
     const turned = await snapshot(page);
@@ -138,10 +140,19 @@ test.describe("movement", () => {
 
     // Compare terminal speeds while the keys are held. Comparing distance over a
     // frame count is unreliable: a frame is not a fixed amount of simulated time.
+    // The state is not enough to wait for: it says SPRINT from 6.3 m/s, one tick short of the 6.5 below.
     await page.keyboard.down("w");
-    const running = await expectEventually(page, "run speed reached", (s) => s.movementState === "RUN");
+    const running = await expectEventually(
+      page,
+      "run speed reached",
+      (s) => s.movementState === "RUN" && s.speed > PLAYER_CONFIG.runSpeed - 0.05,
+    );
     await page.keyboard.down("Shift");
-    const sprinting = await expectEventually(page, "sprint speed reached", (s) => s.movementState === "SPRINT");
+    const sprinting = await expectEventually(
+      page,
+      "sprint speed reached",
+      (s) => s.movementState === "SPRINT" && s.speed > PLAYER_CONFIG.sprintSpeed - 0.05,
+    );
     await page.keyboard.up("Shift");
     await page.keyboard.up("w");
 
@@ -175,6 +186,11 @@ test.describe("movement", () => {
   });
 
   test("survives movement held for an extended period", async ({ page }) => {
+    // 420 rendered frames is the point of this test, and on the software
+    // renderer the suite uses they run at about 10 fps sprinting into a wall —
+    // 42 s on their own, which left the 45 s default no room for startup. The
+    // budget is sized to the frames instead; nothing it asserts depends on time.
+    test.setTimeout(120_000);
     const watcher = new ConsoleWatcher(page);
     await startGame(page);
 
@@ -322,7 +338,7 @@ test.describe("collision", () => {
 
     // Face the south perimeter wall (z = +30) and run at it.
     await teleport(page, 0, 0, 26);
-    await applyMouseDelta(page, Math.PI / 0.0022, 0);
+    await applyMouseDelta(page, pixelsFor(Math.PI), 0);
     await frames(page, 5);
 
     await page.keyboard.down("w");
@@ -384,7 +400,7 @@ test.describe("camera", () => {
     await startGame(page);
     const start = await snapshot(page);
 
-    await applyMouseDelta(page, 400, 0);
+    await applyMouseDelta(page, pixelsFor(0.88), 0);
     await frames(page, 3);
     const yawed = await snapshot(page);
     expect(yawed.cameraYaw).not.toBeCloseTo(start.cameraYaw, 3);
@@ -436,7 +452,8 @@ test.describe("camera", () => {
 
     const minBoom = Math.min(...samples.map((s) => s.cameraBoom));
     expect(minBoom).toBeGreaterThan(CAMERA_CONFIG.distance * 0.9);
-    expect(Math.max(...samples.map((s) => s.cameraLift))).toBeLessThan(0.01);
+    expect(Math.max(...samples.map((s) => s.cameraOffAim))).toBeLessThan(0.001);
+    expect(Math.max(...samples.map((s) => s.cameraRise))).toBeLessThan(0.01);
   });
 
   test("keeps its distance while sprinting across open ground", async ({ page }) => {
@@ -471,17 +488,23 @@ test.describe("camera", () => {
     // the wall the sweep had just found. The wall's inner face is at z = 29.5.
     expect(cornered.cameraPosition[2]).toBeLessThan(29.5);
 
-    // Cornered, the boom lifts over the character instead of jamming into the
-    // back of their head at eye level.
-    expect(cornered.cameraLift).toBeGreaterThan(0.3);
-    expect(cornered.cameraPosition[1]).toBeGreaterThan(cornered.position.y + 1.62);
+    // Regression: it used to swing overhead here and look down with it, up to
+    // 69° away from the player's aim. The view must stay on the aim, with the
+    // camera at the character's shoulder rather than in the back of their head.
+    expect(cornered.cameraOffAim).toBeLessThan(0.001);
+    const beside = Math.hypot(
+      cornered.cameraPosition[0] - cornered.position.x,
+      cornered.cameraPosition[2] - cornered.position.z,
+    );
+    expect(beside, "clear of the character's head").toBeGreaterThan(0.5);
+    expect(cornered.characterOpacity, "and what is left of them in view is faded").toBeLessThan(0.5);
 
-    // Looking up while cornered points the unlifted boom into the floor behind
-    // the player; the lift must still clear the wall.
-    await applyMouseDelta(page, 0, -400);
+    // Looking up while cornered points the boom into the floor behind the player.
+    await applyMouseDelta(page, 0, pixelsFor(-0.88));
     await frames(page, 25);
     const lookingUp = await snapshot(page);
     expect(lookingUp.cameraPosition[2]).toBeLessThan(29.5);
+    expect(lookingUp.cameraOffAim).toBeLessThan(0.001);
   });
 
   test("pulls in rather than clipping through a wall", async ({ page }) => {

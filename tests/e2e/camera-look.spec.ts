@@ -5,6 +5,7 @@ import {
   engagePointerLock,
   expectEventually,
   frames,
+  pixelsFor as px,
   snapshot,
   startGame,
   teleport,
@@ -25,17 +26,20 @@ import {
  * frame whose step is wildly larger than its neighbours'.
  */
 
+// Read from the game's own state, not from the picture: a smaller one is drawn
+// sooner on the software renderer, and gives more frames to look at.
+test.use({ viewport: { width: 640, height: 360 } });
+
 const OPEN_GROUND = { x: 0, y: 0.6, z: 6 };
 
 /**
  * Pixels per mouse-move event, and how many such events make one full turn.
  *
- * Sized from the configured sensitivity (~0.0022 rad/px): 40 px is ~0.087 rad,
- * so ~72 events sweep 360°. Deliberately coarse — a headless frame costs ~75 ms,
- * and driving a triple rotation in 2 px steps takes longer than the test budget
- * allows while proving nothing extra.
+ * About 0.088 rad (5°) an event, so ~72 events sweep 360°. Deliberately coarse —
+ * a headless frame costs ~75 ms, and driving a triple rotation in tiny steps
+ * takes longer than the test budget allows while proving nothing extra.
  */
-const STEP_PX = 40;
+const STEP_PX = px(0.088);
 const EVENTS_PER_TURN = 80;
 
 interface LookRun {
@@ -111,7 +115,7 @@ test.describe("mouse look", () => {
     // Every event reports the same movementX from the same notional cursor
     // position. A camera driven by cursor position would turn once and stop.
     const before = (await snapshot(page)).cameraYaw;
-    const run = await drag(page, 40, 10);
+    const run = await drag(page, 40, px(0.022));
     const after = (await snapshot(page)).cameraYaw;
 
     expect(Math.abs(after - before), "the camera must keep turning").toBeGreaterThan(0.5);
@@ -121,8 +125,8 @@ test.describe("mouse look", () => {
   test("turns right for rightward movement and left for leftward", async ({ page }) => {
     await ready(page);
 
-    const right = await drag(page, 30, 12);
-    const left = await drag(page, 30, -12);
+    const right = await drag(page, 30, px(0.0264));
+    const left = await drag(page, 30, -px(0.0264));
 
     // Right is a clockwise turn seen from above, which is negative about +Y.
     expect(right.total).toBeLessThan(0);
@@ -175,10 +179,10 @@ test.describe("unlimited horizontal rotation", () => {
     // Walk to just short of the ±π seam, then step across it a fraction of a
     // degree at a time — the crossing itself is what is under test.
     await drag(page, 35, STEP_PX);
-    const across = await drag(page, 60, 2);
+    const across = await drag(page, 60, px(0.0044));
     expect(worstDeviation(across), "the ±π seam must not be visible").toBeLessThan(0.02);
 
-    const back = await drag(page, 60, -2);
+    const back = await drag(page, 60, -px(0.0044));
     expect(worstDeviation(back)).toBeLessThan(0.02);
   });
 
@@ -186,36 +190,44 @@ test.describe("unlimited horizontal rotation", () => {
     await ready(page);
 
     for (let i = 0; i < 6; i++) {
-      const forth = await drag(page, 12, 30);
-      const back = await drag(page, 12, -30);
+      const forth = await drag(page, 12, px(0.066));
+      const back = await drag(page, 12, -px(0.066));
       expect(worstDeviation(forth)).toBeLessThan(0.05);
       expect(worstDeviation(back)).toBeLessThan(0.05);
     }
   });
 
-  test("rotates continuously while walking, sprinting, crouching and airborne", async ({ page }) => {
+  // Two tests, not one: together they draw some 300 frames, which on a software
+  // renderer comes close to a single test's time limit.
+  test("rotates continuously while running and sprinting", async ({ page }) => {
     const watcher = new ConsoleWatcher(page);
     await ready(page);
 
     await page.keyboard.down("w");
     await frames(page, 20);
-    expect(worstDeviation(await drag(page, 60, 14)), "while running").toBeLessThan(0.05);
+    expect(worstDeviation(await drag(page, 60, px(0.0308))), "while running").toBeLessThan(0.05);
 
     await page.keyboard.down("Shift");
     await frames(page, 20);
-    expect(worstDeviation(await drag(page, 60, 14)), "while sprinting").toBeLessThan(0.05);
+    expect(worstDeviation(await drag(page, 60, px(0.0308))), "while sprinting").toBeLessThan(0.05);
     await page.keyboard.up("Shift");
     await page.keyboard.up("w");
-    await frames(page, 20);
+
+    expect(watcher.errors).toEqual([]);
+  });
+
+  test("rotates continuously while crouched and airborne", async ({ page }) => {
+    const watcher = new ConsoleWatcher(page);
+    await ready(page);
 
     await page.keyboard.down("Control");
     await expectEventually(page, "crouched", (s) => s.crouching, 200);
-    expect(worstDeviation(await drag(page, 60, 14)), "while crouched").toBeLessThan(0.05);
+    expect(worstDeviation(await drag(page, 60, px(0.0308))), "while crouched").toBeLessThan(0.05);
     await page.keyboard.up("Control");
     await frames(page, 25);
 
     await page.keyboard.press("Space");
-    expect(worstDeviation(await drag(page, 25, 14)), "while airborne").toBeLessThan(0.05);
+    expect(worstDeviation(await drag(page, 25, px(0.0308))), "while airborne").toBeLessThan(0.05);
 
     expect(watcher.errors).toEqual([]);
   });
@@ -226,9 +238,9 @@ test.describe("vertical look", () => {
     await ready(page);
 
     // Far more input than the pitch range can absorb, in both directions.
-    await drag(page, 60, 0, -60);
+    await drag(page, 60, 0, -px(0.132));
     const up = await snapshot(page);
-    await drag(page, 120, 0, 60);
+    await drag(page, 120, 0, px(0.132));
     const down = await snapshot(page);
 
     expect(up.cameraPitch).toBeLessThan(0);
@@ -248,12 +260,12 @@ test.describe("vertical look", () => {
     // horizontal accumulator happens to be.
     await drag(page, EVENTS_PER_TURN * 3, STEP_PX);
 
-    await drag(page, 20, 0, -30);
+    await drag(page, 20, 0, -px(0.066));
     const up = await snapshot(page);
     expect(up.cameraPitch, "mouse up should look up").toBeLessThan(-0.3);
     expect(up.weaponForward[1], "and the barrel should follow up").toBeGreaterThan(0.2);
 
-    await drag(page, 40, 0, 30);
+    await drag(page, 40, 0, px(0.066));
     const down = await snapshot(page);
     expect(down.cameraPitch, "mouse down should look down").toBeGreaterThan(0.3);
     expect(down.weaponForward[1], "and the barrel should follow down").toBeLessThan(-0.2);
@@ -268,7 +280,7 @@ test.describe("weapon aim through rotation", () => {
     await page.mouse.down({ button: "right" });
     await expectEventually(page, "aim engaged", (s) => s.aimAmount > 0.98);
 
-    const worst = await page.evaluate(async () => {
+    const worst = await page.evaluate(async (step) => {
       const hook = (window as unknown as { __NULLPOINT__: { inspect(): GameSnapshot } }).__NULLPOINT__;
       const canvas = document.querySelector("canvas");
       if (canvas === null) throw new Error("no canvas");
@@ -276,7 +288,7 @@ test.describe("weapon aim through rotation", () => {
       let worstAim = 0;
       let worstGrip = 0;
       for (let i = 0; i < 240; i++) {
-        canvas.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: 40, movementY: 0 }));
+        canvas.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: step, movementY: 0 }));
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         const s = hook.inspect();
         const heading = Math.atan2(-s.weaponForward[0], -s.weaponForward[2]);
@@ -285,7 +297,7 @@ test.describe("weapon aim through rotation", () => {
         worstGrip = Math.max(worstGrip, s.handGripError.right, s.handGripError.left);
       }
       return { worstAim, worstGrip };
-    });
+    }, STEP_PX);
 
     await page.mouse.up({ button: "right" });
 
@@ -294,43 +306,45 @@ test.describe("weapon aim through rotation", () => {
     expect(worst.worstGrip, "hands must stay on the weapon").toBeLessThan(0.05);
   });
 
-  test("holds the weapon through rotation in every stance", async ({ page }) => {
+  /** Turns through 70 frames and checks that both hands stay on the weapon. */
+  async function sweep(page: Page, label: string): Promise<void> {
+    const worst = await page.evaluate(async (step) => {
+      const hook = (window as unknown as { __NULLPOINT__: { inspect(): GameSnapshot } }).__NULLPOINT__;
+      const canvas = document.querySelector("canvas");
+      if (canvas === null) throw new Error("no canvas");
+      let grip = 0;
+      for (let i = 0; i < 70; i++) {
+        canvas.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: step, movementY: 0 }));
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const s = hook.inspect();
+        grip = Math.max(grip, s.handGripError.right, s.handGripError.left);
+      }
+      return grip;
+    }, px(0.044));
+    expect(worst, label).toBeLessThan(0.08);
+  }
+
+  test("holds the weapon through rotation from the hip and aiming", async ({ page }) => {
     await ready(page);
-
-    const sweep = async (label: string): Promise<void> => {
-      const worst = await page.evaluate(async () => {
-        const hook = (window as unknown as { __NULLPOINT__: { inspect(): GameSnapshot } }).__NULLPOINT__;
-        const canvas = document.querySelector("canvas");
-        if (canvas === null) throw new Error("no canvas");
-        let grip = 0;
-        for (let i = 0; i < 70; i++) {
-          canvas.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: 20, movementY: 0 }));
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-          const s = hook.inspect();
-          grip = Math.max(grip, s.handGripError.right, s.handGripError.left);
-        }
-        return grip;
-      });
-      expect(worst, label).toBeLessThan(0.08);
-    };
-
-    await sweep("hip");
+    await sweep(page, "hip");
 
     await page.mouse.down({ button: "right" });
-    await sweep("aiming");
+    await sweep(page, "aiming");
     await page.mouse.up({ button: "right" });
-    await frames(page, 20);
+  });
 
+  test("holds the weapon through rotation crouched and sprinting", async ({ page }) => {
+    await ready(page);
     await page.keyboard.down("Control");
     await expectEventually(page, "crouched", (s) => s.crouching, 200);
-    await sweep("crouched");
+    await sweep(page, "crouched");
     await page.keyboard.up("Control");
     await frames(page, 25);
 
     await page.keyboard.down("Shift");
     await page.keyboard.down("w");
     await frames(page, 20);
-    await sweep("sprinting");
+    await sweep(page, "sprinting");
     await page.keyboard.up("Shift");
     await page.keyboard.up("w");
   });
@@ -342,7 +356,7 @@ test.describe("character rotation stays independent of the camera", () => {
 
     const before = await snapshot(page);
     // A small turn, well inside the standing deadzone.
-    await drag(page, 12, 10);
+    await drag(page, 12, px(0.022));
     const after = await snapshot(page);
 
     const cameraTurn = Math.abs(after.cameraYaw - before.cameraYaw);

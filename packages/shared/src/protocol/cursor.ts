@@ -10,6 +10,15 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
+/** Largest finite float32. */
+const F32_MAX = 3.4028234663852886e38;
+
+function checkInteger(value: number, min: number, max: number, kind: string): void {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new RangeError(`${kind} out of range: ${value}`);
+  }
+}
+
 export class ByteWriter {
   private view: DataView;
   private bytes: Uint8Array;
@@ -31,39 +40,63 @@ export class ByteWriter {
     this.view = new DataView(grown.buffer);
   }
 
+  /*
+   * Every write is range-checked. `DataView` does not refuse a value that does
+   * not fit — `setUint8(256)` silently writes 0 — so without these a count or id
+   * that outgrew its field would put a well-formed-looking but wrong frame on
+   * the wire. These checks enforce what the field can *represent*; whether a
+   * representable value is in its documented domain (§6.2) is the decoder's
+   * job, which is why the tests can still encode a reserved bit on purpose.
+   */
+
   u8(value: number): void {
+    checkInteger(value, 0, 0xff, "u8");
     this.reserve(1);
     this.view.setUint8(this.offset, value);
     this.offset += 1;
   }
 
   u16(value: number): void {
+    checkInteger(value, 0, 0xffff, "u16");
     this.reserve(2);
     this.view.setUint16(this.offset, value, true);
     this.offset += 2;
   }
 
   i16(value: number): void {
+    checkInteger(value, -0x8000, 0x7fff, "i16");
     this.reserve(2);
     this.view.setInt16(this.offset, value, true);
     this.offset += 2;
   }
 
   u32(value: number): void {
+    checkInteger(value, 0, 0xffff_ffff, "u32");
     this.reserve(4);
     this.view.setUint32(this.offset, value, true);
     this.offset += 4;
   }
 
   f32(value: number): void {
+    // NaN, ±Infinity, or a magnitude that would round to Infinity in 32 bits.
+    if (!Number.isFinite(value) || Math.abs(value) > F32_MAX) {
+      throw new RangeError(`f32 out of range: ${value}`);
+    }
     this.reserve(4);
     this.view.setFloat32(this.offset, value, true);
     this.offset += 4;
   }
 
-  /** `str(n)`: `u16` byte length then UTF-8 bytes. */
-  str(value: string): void {
+  /**
+   * `str(n)`: `u16` byte length then UTF-8 bytes. `maxBytes` is the field's own
+   * cap (§6.2) — measured in encoded bytes, not characters, which is what the
+   * length prefix counts.
+   */
+  str(value: string, maxBytes: number): void {
     const encoded = encoder.encode(value);
+    if (encoded.length > maxBytes) {
+      throw new RangeError(`string of ${encoded.length} bytes exceeds its ${maxBytes}-byte field`);
+    }
     this.u16(encoded.length);
     this.reserve(encoded.length);
     this.bytes.set(encoded, this.offset);
@@ -71,6 +104,16 @@ export class ByteWriter {
   }
 
   /** The written bytes. A copy, so later writes cannot mutate a sent frame. */
+  /** A fixed-length byte field. Exactly `length` bytes, or the frame would be misread. */
+  raw(value: Uint8Array, length: number): void {
+    if (value.byteLength !== length) {
+      throw new RangeError(`byte field of ${value.byteLength} bytes, expected ${length}`);
+    }
+    this.reserve(length);
+    this.bytes.set(value, this.offset);
+    this.offset += length;
+  }
+
   finish(): Uint8Array {
     return this.bytes.slice(0, this.offset);
   }
@@ -154,6 +197,14 @@ export class ByteReader {
     this.offset += length;
     // `fatal: true` — invalid UTF-8 must be a protocol error, not U+FFFD.
     return decoder.decode(slice);
+  }
+
+  /** A fixed-length byte field, copied so the message never aliases the frame. */
+  raw(length: number): Uint8Array {
+    this.need(length);
+    const copy = this.bytes.slice(this.offset, this.offset + length);
+    this.offset += length;
+    return copy;
   }
 
   get consumed(): number {

@@ -202,7 +202,11 @@ function fallSpec(): ClipSpec {
   };
 }
 
-/** Touchdown compression, played once. Purely visual — physics is unaffected. */
+/**
+ * Touchdown compression, played once. Purely visual — physics is unaffected, and
+ * so are the hit volumes, which stay upright: the dip is as deep as it can be
+ * with the head still inside its own (A-16).
+ */
 function landSpec(): ClipSpec {
   const d = 0.34;
   return {
@@ -210,16 +214,16 @@ function landSpec(): ClipSpec {
     duration: d,
     times: [0, 0.1, d],
     rotations: {
-      [BoneName.ThighL]: [[0.35, 0, 0.05], [0.62, 0, 0.06], [0.12, 0, 0.02]],
-      [BoneName.ThighR]: [[0.35, 0, -0.05], [0.62, 0, -0.06], [0.12, 0, -0.02]],
-      [BoneName.ShinL]: [[-0.55, 0, 0], [-1.0, 0, 0], [-0.2, 0, 0]],
-      [BoneName.ShinR]: [[-0.55, 0, 0], [-1.0, 0, 0], [-0.2, 0, 0]],
-      [BoneName.FootL]: [[0.2, 0, 0], [0.38, 0, 0], [0.08, 0, 0]],
-      [BoneName.FootR]: [[0.2, 0, 0], [0.38, 0, 0], [0.08, 0, 0]],
-      [BoneName.Spine]: [[-0.1, 0, 0], [-0.2, 0, 0], [-0.04, 0, 0]],
-      [BoneName.Head]: [[0.07, 0, 0], [0.14, 0, 0], [0.03, 0, 0]],
+      [BoneName.ThighL]: [[0.27, 0, 0.05], [0.48, 0, 0.06], [0.09, 0, 0.02]],
+      [BoneName.ThighR]: [[0.27, 0, -0.05], [0.48, 0, -0.06], [0.09, 0, -0.02]],
+      [BoneName.ShinL]: [[-0.43, 0, 0], [-0.78, 0, 0], [-0.15, 0, 0]],
+      [BoneName.ShinR]: [[-0.43, 0, 0], [-0.78, 0, 0], [-0.15, 0, 0]],
+      [BoneName.FootL]: [[0.16, 0, 0], [0.3, 0, 0], [0.06, 0, 0]],
+      [BoneName.FootR]: [[0.16, 0, 0], [0.3, 0, 0], [0.06, 0, 0]],
+      [BoneName.Spine]: [[-0.06, 0, 0], [-0.12, 0, 0], [-0.02, 0, 0]],
+      [BoneName.Head]: [[0.04, 0, 0], [0.08, 0, 0], [0.02, 0, 0]],
     },
-    pelvisOffsetY: [-0.05, -0.13, -0.01],
+    pelvisOffsetY: [-0.03, -0.08, -0.01],
   };
 }
 

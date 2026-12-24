@@ -15,6 +15,10 @@ import { WeaponState, clamp, type WeaponRuntime } from "@nullpoint/shared";
 const HIT_MARKER_SECONDS = 0.18;
 /** How long the kill marker stays visible, seconds. */
 const KILL_MARKER_SECONDS = 0.4;
+/** Marker colours: a hit, a headshot, a kill. A kill outranks a headshot. */
+const MARKER_HIT = "#f2f6f9";
+const MARKER_HEAD = "#f2b544";
+const MARKER_KILL = "#ff6b6b";
 
 export interface CombatHudElements {
   readonly crosshair: HTMLElement;
@@ -26,7 +30,10 @@ export class CombatHud {
   private readonly elements: CombatHudElements;
   private hitRemaining = 0;
   private killRemaining = 0;
+  private headRemaining = 0;
   private markers = 0;
+  private kills = 0;
+  private headshots = 0;
   private lastAmmoText = "";
   private lastStateClass = "";
   private visible = true;
@@ -54,10 +61,26 @@ export class CombatHud {
     return this.markers;
   }
 
-  showHitMarker(killed: boolean): void {
+  /** Kill and headshot markers shown since construction, as {@link markerCount}. */
+  get killMarkerCount(): number {
+    return this.kills;
+  }
+
+  get headshotMarkerCount(): number {
+    return this.headshots;
+  }
+
+  showHitMarker(killed: boolean, headshot = false): void {
     this.markers += 1;
     this.hitRemaining = HIT_MARKER_SECONDS;
-    if (killed) this.killRemaining = KILL_MARKER_SECONDS;
+    if (killed) {
+      this.kills += 1;
+      this.killRemaining = KILL_MARKER_SECONDS;
+    }
+    if (headshot) {
+      this.headshots += 1;
+      this.headRemaining = HIT_MARKER_SECONDS;
+    }
   }
 
   /**
@@ -70,6 +93,7 @@ export class CombatHud {
 
     this.hitRemaining = Math.max(0, this.hitRemaining - dt);
     this.killRemaining = Math.max(0, this.killRemaining - dt);
+    this.headRemaining = Math.max(0, this.headRemaining - dt);
 
     // The reticle closes as the player aims and opens while firing, which is the
     // cheapest honest signal of the weapon's current accuracy.
@@ -93,7 +117,8 @@ export class CombatHud {
     this.elements.hitMarker.style.opacity = marker
       ? clamp(this.hitRemaining / HIT_MARKER_SECONDS, 0, 1).toFixed(2)
       : "0";
-    this.elements.hitMarker.style.color = this.killRemaining > 0 ? "#ff6b6b" : "#f2f6f9";
+    this.elements.hitMarker.style.color =
+      this.killRemaining > 0 ? MARKER_KILL : this.headRemaining > 0 ? MARKER_HEAD : MARKER_HIT;
 
     // Only touch the DOM when the text actually changes; this runs every frame.
     const ammoText =

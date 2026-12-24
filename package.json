@@ -14,7 +14,10 @@
     "packages/server"
   ],
   "scripts": {
+    "assets": "node --experimental-strip-types tools/asset-pipeline/run.ts",
+    "predev": "npm run assets",
     "dev": "npm run dev --workspace @nullpoint/client",
+    "prebuild": "npm run assets",
     "build": "npm run build --workspace @nullpoint/client",
     "preview": "npm run preview --workspace @nullpoint/client",
     "typecheck": "tsc --noEmit",
@@ -22,13 +25,27 @@
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed",
     "dev:server": "npm run dev --workspace @nullpoint/server",
-    "test:integration": "node --test --experimental-strip-types \"tests/integration/**/*.test.ts\""
+    "test:integration": "node --test --experimental-strip-types \"tests/integration/**/*.test.ts\"",
+    "test:soak": "node --test --experimental-strip-types \"tests/soak/**/*.test.ts\"",
+    "blender": "node --experimental-strip-types tools/blender/run.ts",
+    "prebenchmark": "npm run assets",
+    "prebenchmark:textures": "npm run assets",
+    "benchmark:textures": "node --experimental-strip-types tools/benchmark/textures.ts",
+    "prebenchmark:ktx2": "npm run assets",
+    "benchmark:ktx2": "node --experimental-strip-types tools/benchmark/textureTrial/run.ts",
+    "prebenchmark:pose": "npm run assets",
+    "benchmark:pose": "node --experimental-strip-types tools/benchmark/poseProfile/run.ts",
+    "benchmark": "node --experimental-strip-types tools/benchmark/run.ts"
   },
   "devDependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
     "@playwright/test": "1.62.1",
     "@types/node": "24.10.1",
     "@types/three": "0.185.4",
+    "gltf-validator": "2.0.0-dev.3.10",
     "typescript": "5.9.3",
-    "vite": "8.2.1"
+    "vite": "8.4.4"
   }
 }

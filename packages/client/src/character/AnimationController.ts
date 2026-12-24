@@ -105,11 +105,12 @@ export class AnimationController {
 
   /**
    * @param state           Current locomotion state, from the simulation.
+   * @param crouching       Crouched, in the air as well as on the ground.
    * @param horizontalSpeed Measured ground speed, m/s. Scales playback rate.
    * @param dt              Real frame delta, seconds.
    */
-  update(state: MovementState, horizontalSpeed: number, dt: number): void {
-    const wanted = this.select(state, horizontalSpeed, dt);
+  update(state: MovementState, crouching: boolean, horizontalSpeed: number, dt: number): void {
+    const wanted = this.select(state, crouching, horizontalSpeed, dt);
     const target = this.resolved.get(wanted) ?? null;
 
     if (target !== null && target !== this.current) {
@@ -126,10 +127,11 @@ export class AnimationController {
   }
 
   /**
-   * Chooses the clip for this frame, including the two cases the movement state
-   * machine does not distinguish: a crouch that is not moving, and touchdown.
+   * Chooses the clip for this frame, including the cases the movement state
+   * machine does not distinguish: a crouch that is not moving, a crouch in the
+   * air, and touchdown.
    */
-  private select(state: MovementState, horizontalSpeed: number, dt: number): LocomotionClip {
+  private select(state: MovementState, crouching: boolean, horizontalSpeed: number, dt: number): LocomotionClip {
     const airborne = state === MovementState.Jump || state === MovementState.Fall;
 
     if (this.wasAirborne && !airborne) this.landRemaining = LAND_DURATION;
@@ -137,14 +139,19 @@ export class AnimationController {
 
     if (this.landRemaining > 0) {
       this.landRemaining -= dt;
-      // A jump or a fall out-ranks the tail of a landing, so a second jump reads
-      // immediately instead of waiting for the compression to finish.
-      if (!airborne) return LocomotionClip.Land;
+      // Only for someone coming to rest on their feet. A second jump reads at
+      // once instead of waiting for the compression to finish, and a run, a
+      // sprint or a crouch takes the landing in its own stride: the hit volumes
+      // are already there, and standing up out of a landing first kept the drawn
+      // head 20 cm from them for a third of a second (A-16).
+      if (state === MovementState.Idle || state === MovementState.Walk) return LocomotionClip.Land;
       this.landRemaining = 0;
     }
 
-    if (state === MovementState.Crouch) {
-      return horizontalSpeed < CROUCH_MOVE_THRESHOLD ? LocomotionClip.CrouchIdle : LocomotionClip.CrouchMove;
+    // In the air too: a player who crouches in a jump has a crouched capsule and
+    // crouched hit volumes, and drawn upright their head was 40 cm above both.
+    if (crouching) {
+      return airborne || horizontalSpeed < CROUCH_MOVE_THRESHOLD ? LocomotionClip.CrouchIdle : LocomotionClip.CrouchMove;
     }
 
     return CLIP_FOR_STATE[state];
@@ -180,6 +187,18 @@ export class AnimationController {
 
     next.play();
     previous.crossFadeTo(next, fade, false);
+  }
+
+  /**
+   * Starts over, as for a new character. Something else has posed the bones
+   * since: the mixer only writes a bone when its own value changes, so what it
+   * holds still would otherwise stay where that left it.
+   */
+  reset(): void {
+    this.mixer.stopAllAction();
+    this.current = null;
+    this.wasAirborne = false;
+    this.landRemaining = 0;
   }
 
   dispose(): void {

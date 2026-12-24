@@ -65,7 +65,7 @@ export function createSceneEnvironment(lighting: MapLighting): SceneEnvironment 
   keyLight.shadow.camera.bottom = -SHADOW_EXTENT;
   // Without a bias the flat arena floor self-shadows into visible acne bands.
   keyLight.shadow.bias = -0.0009;
-  keyLight.shadow.normalBias = 0.02;
+  keyLight.shadow.normalBias = lighting.shadowNormalBias ?? 0.02;
   scene.add(keyLight);
   scene.add(keyLight.target);
 

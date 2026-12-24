@@ -8,11 +8,13 @@ import {
   expectEventually,
   findTarget,
   frames,
+  pixelsFor,
   recordFrames,
   resetTargets,
   snapshot,
   startGame,
   teleport,
+  type GameSnapshot,
 } from "./helpers.ts";
 
 /** Firing line for the training range, and the plate centres of each target. */
@@ -199,6 +201,8 @@ test.describe("firing", () => {
 
     // Impact and tracer pools are fixed size; sustained fire must not grow them.
     expect(peak.effectCount).toBeLessThanOrEqual(36);
+    // Marks stay on the wall, up to a limit of their own.
+    expect(peak.impacts.marks).toBeLessThanOrEqual(peak.impacts.mostMarks);
   });
 });
 
@@ -416,7 +420,7 @@ test.describe("aim orientation", () => {
     await expectEventually(page, "aim stance engaged", (s) => s.aimAmount > 0.98);
 
     // Camera pitch is negative looking up (the boom drops below the pivot).
-    await applyMouseDelta(page, 0, -450);
+    await applyMouseDelta(page, 0, pixelsFor(-0.99));
     await frames(page, 6);
     const up = await snapshot(page);
     expect(up.cameraPitch).toBeLessThan(-0.4);
@@ -424,7 +428,7 @@ test.describe("aim orientation", () => {
     expect(up.poseAngles.torso, "torso should lean back").toBeGreaterThan(0.02);
     expect(up.poseAngles.head, "head should look up").toBeGreaterThan(0.02);
 
-    await applyMouseDelta(page, 0, 900);
+    await applyMouseDelta(page, 0, pixelsFor(1.98));
     await frames(page, 6);
     const down = await snapshot(page);
     expect(down.cameraPitch).toBeGreaterThan(0.4);
@@ -440,7 +444,7 @@ test.describe("aim orientation", () => {
     await page.mouse.down({ button: "right" });
     await expectEventually(page, "aim stance engaged", (s) => s.aimAmount > 0.98);
 
-    for (const delta of [-300, 600]) {
+    for (const delta of [pixelsFor(-0.66), pixelsFor(1.32)]) {
       await applyMouseDelta(page, 0, delta);
       await frames(page, 25);
       const state = await snapshot(page);
@@ -451,6 +455,28 @@ test.describe("aim orientation", () => {
     }
 
     await page.mouse.up({ button: "right" });
+  });
+
+  /** Carried at a sprint, the rifle points across the body: rounds left a barrel 40° off the way they went. */
+  test("brings the rifle up to fire from a sprint, and back down after it", async ({ page }) => {
+    await readyAtRange(page);
+    const off = (s: GameSnapshot): number => {
+      const level = Math.cos(s.cameraPitch);
+      const along =
+        s.weaponForward[0] * -Math.sin(s.cameraYaw) * level +
+        s.weaponForward[1] * -Math.sin(s.cameraPitch) +
+        s.weaponForward[2] * -Math.cos(s.cameraYaw) * level;
+      return Math.acos(Math.min(1, Math.max(-1, along)));
+    };
+    await page.keyboard.down("Shift");
+    await page.keyboard.down("w");
+    await expectEventually(page, "the rifle carried across the body", (s) => off(s) > 0.5);
+    await page.mouse.down({ button: "left" });
+    await expectEventually(page, "the rifle brought up to fire", (s) => s.shotsFired > 2 && off(s) < 0.35);
+    await page.mouse.up({ button: "left" });
+    await expectEventually(page, "the rifle carried again", (s) => off(s) > 0.5);
+    await page.keyboard.up("w");
+    await page.keyboard.up("Shift");
   });
 
   test("crouching folds the torso forward, not backward", async ({ page }) => {
@@ -479,7 +505,7 @@ test.describe("aim orientation", () => {
     let worstGrip = 0;
     let worstAimError = 0;
     for (let i = 0; i < 24; i++) {
-      await applyMouseDelta(page, 300, 0);
+      await applyMouseDelta(page, pixelsFor(0.66), 0);
       await frames(page, 3);
       const s = await snapshot(page);
       worstGrip = Math.max(worstGrip, s.handGripError.right, s.handGripError.left);

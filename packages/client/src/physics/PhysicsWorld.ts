@@ -1,6 +1,6 @@
 import * as RAPIER from "@dimforge/rapier3d-compat";
 
-import { PLAYER_CONFIG, createLogger } from "@nullpoint/shared";
+import { CHARACTER_CONTROLLER, configureCharacterController, createLogger } from "@nullpoint/shared";
 
 const log = createLogger("physics");
 
@@ -8,6 +8,8 @@ const log = createLogger("physics");
 export interface CastHit {
   /** Distance travelled before impact, metres. */
   readonly distance: number;
+  /** World-space normal of the surface that was hit, pointing out of it. */
+  readonly normal: Readonly<RAPIER.Vector>;
 }
 
 /** A ray hit, with everything hitscan needs to resolve a shot. */
@@ -36,10 +38,13 @@ export class PhysicsWorld {
   private readonly identityRotation: RAPIER.Rotation = { x: 0, y: 0, z: 0, w: 1 };
   /** Reused across casts so hitscan allocates nothing per shot. */
   private readonly scratchRay: RAPIER.Ray;
+  /** Reused across sweeps: the camera makes dozens a frame. */
+  private readonly scratchBall: RAPIER.Ball;
 
   private constructor() {
     this.world = new RAPIER.World({ x: 0, y: 0, z: 0 });
     this.scratchRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+    this.scratchBall = new RAPIER.Ball(1);
   }
 
   /** Allocates a reusable ray-hit record for a caller to own. */
@@ -98,16 +103,30 @@ export class PhysicsWorld {
     return { body, collider };
   }
 
+  /**
+   * A character controller configured by the shared `CHARACTER_CONTROLLER` —
+   * the same definition the server's uses, so prediction and authority agree
+   * on step height, slopes and snapping by construction.
+   */
   createCharacterController(): RAPIER.KinematicCharacterController {
-    const c = this.world.createCharacterController(PLAYER_CONFIG.colliderOffset);
-    c.setUp({ x: 0, y: 1, z: 0 });
-    c.enableAutostep(PLAYER_CONFIG.stepHeight, PLAYER_CONFIG.stepMinWidth, true);
-    c.enableSnapToGround(PLAYER_CONFIG.snapToGroundDistance);
-    c.setMaxSlopeClimbAngle(PLAYER_CONFIG.maxSlopeClimbAngle);
-    c.setMinSlopeSlideAngle(PLAYER_CONFIG.minSlopeSlideAngle);
-    // Nothing dynamic exists in Phase 1; leaving this on would only cost time.
-    c.setApplyImpulsesToDynamicBodies(false);
-    return c;
+    const controller = this.world.createCharacterController(CHARACTER_CONTROLLER.offset);
+    configureCharacterController(controller);
+    return controller;
+  }
+
+  /**
+   * Brings colliders up to date with bodies moved since the last step, without
+   * stepping. Reconciliation replays several ticks inside one frame, and each
+   * replayed solve must start where the previous one left the capsule.
+   *
+   * In networked play this is the only per-tick call, and the world is never
+   * stepped once the map is built: a step would put the player's capsule into
+   * the broad phase, whose contents change the character controller's result
+   * by rounding — and the server's world must hold the same thing, which is
+   * the static map and nothing else (`server/src/sim/world.ts`).
+   */
+  syncColliders(): void {
+    this.world.propagateModifiedBodyPositionsToColliders();
   }
 
   /** Creates the player's kinematic-position capsule at `feetPosition`. */
@@ -147,12 +166,12 @@ export class PhysicsWorld {
     maxDistance: number,
     exclude?: RAPIER.Collider,
   ): CastHit | null {
-    const shape = new RAPIER.Ball(radius);
+    this.scratchBall.radius = radius;
     const hit = this.world.castShape(
       origin,
       this.identityRotation,
       direction,
-      shape,
+      this.scratchBall,
       0, // targetDistance: report contact at zero separation.
       maxDistance,
       true,
@@ -161,7 +180,9 @@ export class PhysicsWorld {
       exclude,
     );
     if (hit === null) return null;
-    return { distance: hit.time_of_impact };
+    // Documented as local to the shape, but a world query reports it turned into
+    // world space (covered in `cameraCollision.test.ts`).
+    return { distance: hit.time_of_impact, normal: hit.normal1 };
   }
 
   /**

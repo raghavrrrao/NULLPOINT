@@ -23,6 +23,10 @@ import {
  * frozen character being carried forward looks identical to a striding one.
  */
 
+// Read from the game's own state, not from the picture: a smaller one is drawn
+// sooner on the software renderer, and gives more frames to look at.
+test.use({ viewport: { width: 640, height: 360 } });
+
 /** Open ground, clear of the training range and the arena's obstacles. */
 const OPEN_GROUND = { x: 0, y: 0.6, z: 6 };
 

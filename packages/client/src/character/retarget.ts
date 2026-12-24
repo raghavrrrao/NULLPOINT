@@ -24,6 +24,21 @@ import { BoneName, type HumanoidRig } from "./rig.ts";
  * parents are doing — the child still inherits its parents' animation, it simply
  * is not re-interpreted by it.
  *
+ * **The arms are authored hanging at the sides, whatever the bind pose.** A rig
+ * bound in a T-pose — the character asset is, both upper arms 90° from down —
+ * would otherwise hold a T-pose under every clip, since `q` is applied *to* the
+ * bind. So each arm chain gets a reference correction `r`: the rotation, in
+ * character space, that swings its upper arm from where the bind points it to
+ * straight down. The authored rotation applies on top of that:
+ *
+ * ```
+ *   local = (rParent · parentBind)⁻¹ · q · r · parentBind · localBind
+ * ```
+ *
+ * The forearm and hand carry their upper arm's `r` as well, so they hang with
+ * it. A rig bound with its arms already down gets no correction at all, and
+ * every other joint is unaffected.
+ *
  * Nothing here modifies the skeleton. It reads the bind pose once and returns
  * clips.
  */
@@ -58,9 +73,46 @@ interface BindFrame {
   readonly localPosition: THREE.Vector3;
   /** Bone-local units per metre of character space. */
   readonly unitsPerMetre: number;
+  /**
+   * Swings this bone from its bind pose to the authored reference pose, in
+   * character space, and the inverse of its parent's. Null when it is identity.
+   */
+  readonly reference: THREE.Quaternion | null;
+  readonly parentReferenceInverse: THREE.Quaternion | null;
 }
 
 export type BindPose = Readonly<Record<BoneName, BindFrame>>;
+
+/** Below this, a bind pose already matches the reference and is left exactly as it is. */
+const REFERENCE_EPSILON = 1e-6;
+const STRAIGHT_DOWN = new THREE.Vector3(0, -1, 0);
+
+/** Each arm chain, upper arm first: the joints that share one reference correction. */
+const ARM_CHAINS: readonly (readonly [BoneName, BoneName, BoneName])[] = [
+  [BoneName.ArmL, BoneName.ForearmL, BoneName.HandL],
+  [BoneName.ArmR, BoneName.ForearmR, BoneName.HandR],
+];
+
+/**
+ * Bones whose clip tracks are always written, even where a clip authors
+ * nothing for them, so they are never left in the bind pose. Only an upper arm
+ * needs it: the forearm and hand inherit its correction through the hierarchy.
+ */
+const ALWAYS_KEYED: readonly BoneName[] = [BoneName.ArmL, BoneName.ArmR];
+
+/**
+ * The rotation that hangs an arm straight down from its bind pose, measured
+ * from the joint positions rather than assumed from any axis convention.
+ */
+function armReference(rig: HumanoidRig, rootInverse: THREE.Quaternion, upper: BoneName, lower: BoneName): THREE.Quaternion | null {
+  const shoulder = rig.bones[upper].getWorldPosition(new THREE.Vector3());
+  const elbow = rig.bones[lower].getWorldPosition(new THREE.Vector3());
+  const direction = elbow.sub(shoulder).applyQuaternion(rootInverse);
+  if (direction.lengthSq() < 1e-12) return null;
+  direction.normalize();
+  if (direction.angleTo(STRAIGHT_DOWN) < REFERENCE_EPSILON) return null;
+  return new THREE.Quaternion().setFromUnitVectors(direction, STRAIGHT_DOWN);
+}
 
 /**
  * Reads every gameplay joint's bind pose relative to the character root.
@@ -77,6 +129,19 @@ export function readBindPose(rig: HumanoidRig): BindPose {
   const rootInverse = rootQuaternion.clone().invert();
 
   const frames = {} as Record<BoneName, BindFrame>;
+
+  // Which reference correction each joint carries, and which its parent does.
+  const references = new Map<BoneName, THREE.Quaternion>();
+  const parentReferences = new Map<BoneName, THREE.Quaternion>();
+  for (const [upper, lower, hand] of ARM_CHAINS) {
+    const reference = armReference(rig, rootInverse, upper, lower);
+    if (reference === null) continue;
+    references.set(upper, reference);
+    references.set(lower, reference);
+    references.set(hand, reference);
+    parentReferences.set(lower, reference);
+    parentReferences.set(hand, reference);
+  }
 
   for (const slot of Object.values(BoneName)) {
     const bone = rig.bones[slot];
@@ -102,6 +167,8 @@ export function readBindPose(rig: HumanoidRig): BindPose {
       local: bone.quaternion.clone(),
       localPosition: bone.position.clone(),
       unitsPerMetre: relativeScale === 0 ? 1 : 1 / relativeScale,
+      reference: references.get(slot)?.clone() ?? null,
+      parentReferenceInverse: parentReferences.get(slot)?.clone().invert() ?? null,
     };
   }
 
@@ -118,10 +185,17 @@ function toBoneLocal(frame: BindFrame, key: PoseKey, out: THREE.Quaternion): THR
   scratchCharacter.setFromEuler(scratchEuler);
 
   out.copy(frame.parentInverse);
+  if (frame.parentReferenceInverse !== null) out.multiply(frame.parentReferenceInverse);
   out.multiply(scratchCharacter);
+  if (frame.reference !== null) out.multiply(frame.reference);
   out.multiply(frame.parent);
   out.multiply(frame.local);
   return out;
+}
+
+/** Writes the bone's own rotation for an authored one: what a clip's key bakes to. */
+export function poseBone(bind: BindPose, slot: BoneName, key: PoseKey, out: THREE.Quaternion): THREE.Quaternion {
+  return toBoneLocal(bind[slot], key, out);
 }
 
 function rotationTrack(frame: BindFrame, times: readonly number[], keys: readonly PoseKey[]): THREE.QuaternionKeyframeTrack {
@@ -162,6 +236,14 @@ export function bakeClip(bind: BindPose, spec: ClipSpec): THREE.AnimationClip {
   for (const [slot, keys] of Object.entries(spec.rotations) as [BoneName, readonly PoseKey[]][]) {
     if (keys.length === 0) continue;
     tracks.push(rotationTrack(bind[slot], spec.times, keys));
+  }
+
+  // A corrected arm the clip says nothing about still hangs, rather than
+  // springing back to its bind pose for the length of the clip.
+  for (const slot of ALWAYS_KEYED) {
+    const keys = spec.rotations[slot];
+    if (bind[slot].reference === null || (keys !== undefined && keys.length > 0)) continue;
+    tracks.push(rotationTrack(bind[slot], spec.times, [[0, 0, 0]]));
   }
 
   if (spec.pelvisOffsetY !== undefined && spec.pelvisOffsetY.length > 0) {

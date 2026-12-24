@@ -5,13 +5,13 @@
   "type": "module",
   "description": "NULLPOINT authoritative game server",
   "scripts": {
-    "dev": "node --experimental-strip-types src/index.ts",
+    "dev": "node --experimental-strip-types src/index.ts --dev-auth",
     "start": "node --experimental-strip-types src/index.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.20.0",
     "@nullpoint/shared": "*",
-    "ws": "8.18.3"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@types/ws": "8.18.1"

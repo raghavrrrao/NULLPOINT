@@ -75,6 +75,31 @@ export function normalizeHorizontal(v: Vec3): Vec3 {
   return v;
 }
 
+/** A unit quaternion, `{x, y, z, w}` — the form Rapier and Three.js both take. */
+export interface Quat {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
+
+/**
+ * The rotation of a map box rotated about X, then Y: Three.js's
+ * `Euler(x, y, 0, "XYZ")`, i.e. `qx · qy`.
+ *
+ * One definition because client and server must build the identical collider
+ * from the same box. Each side used to compose this itself, and the server's
+ * version was `qy · qx` — the same for every box in the game today (all rotate
+ * about one axis) and silently different for the first that rotates about two.
+ */
+export function quaternionFromEulerXY(rotationX: number, rotationY: number): Quat {
+  const sx = Math.sin(rotationX / 2);
+  const cx = Math.cos(rotationX / 2);
+  const sy = Math.sin(rotationY / 2);
+  const cy = Math.cos(rotationY / 2);
+  return { x: sx * cy, y: cx * sy, z: sx * sy, w: cx * cy };
+}
+
 /** Moves `current` toward `target` by at most `maxDelta`. */
 export function moveTowards(current: number, target: number, maxDelta: number): number {
   const diff = target - current;

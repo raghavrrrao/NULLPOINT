@@ -37,6 +37,25 @@ export interface DecorBox {
 }
 
 /**
+ * A model placed in a map (`world/MapDressing.ts`).
+ *
+ * Only its looks. What is solid is the boxes it covers, which are then not
+ * drawn themselves; a test holds the two together to 5 cm.
+ */
+export interface Placement {
+  /** Its folder in `assets/source/models/`. */
+  readonly model: string;
+  /** Where the middle of its foot stands. */
+  readonly position: readonly [number, number, number];
+  /** Which way it faces, radians. Quarter turns for anything solid. */
+  readonly yaw: number;
+  /** Names of the {@link ArenaBox}es it stands for. Empty for decoration. */
+  readonly covers: readonly string[];
+  /** Laid over all of this copy's own colours. */
+  readonly tint?: number;
+}
+
+/**
  * Somewhere a player can start.
  *
  * Multiplayer does not exist yet, but spawn selection is a map property rather
@@ -53,6 +72,19 @@ export interface SpawnPoint {
   readonly cover: string;
 }
 
+/** A map's sky, and the light that everything reflects (`render/sky.ts`). */
+export interface SkyLighting {
+  readonly zenith: number;
+  readonly horizon: number;
+  /** Below the horizon: what faces down reflects this. */
+  readonly ground: number;
+  readonly cloud: number;
+  /** 0 is a clear sky. */
+  readonly cloudiness: number;
+  /** Strength of the reflected light. */
+  readonly intensity: number;
+}
+
 /** Lighting for a map. Deliberately small — three lights, no post-processing. */
 export interface MapLighting {
   /** Key light colour and intensity. */
@@ -67,6 +99,10 @@ export interface MapLighting {
   readonly ambientIntensity: number;
   readonly fogColour: number;
   readonly fogDensity: number;
+  /** How far the shadow map is held off each surface, m. More where walls are ribbed, which it is too coarse for. */
+  readonly shadowNormalBias?: number;
+  /** Without one the background is the fog's colour, and nothing is reflected. */
+  readonly sky?: SkyLighting;
 }
 
 export interface MapDefinition {
@@ -78,8 +114,12 @@ export interface MapDefinition {
   readonly bounds: { readonly x: readonly [number, number]; readonly z: readonly [number, number] };
   /** Everything solid. Meshes and colliders are both built from this. */
   readonly geometry: readonly ArenaBox[];
+  /** Materials (`world/mapMaterials.ts`) for boxes that no model covers, by the box's name. Any other is drawn in its surface's flat colour. */
+  readonly finishes?: Readonly<Record<string, string>>;
   /** Everything visual-only. Never given a collider. */
   readonly decor: readonly DecorBox[];
+  /** Models drawn in place of boxes, or as decoration. Never given a collider. */
+  readonly placements: readonly Placement[];
   readonly spawns: readonly SpawnPoint[];
   readonly targets: readonly TrainingTargetOptions[];
   readonly bots: readonly BotSpawn[];

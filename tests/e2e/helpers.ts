@@ -1,5 +1,7 @@
 import type { ConsoleMessage, Page } from "@playwright/test";
 
+import { CAMERA_CONFIG } from "../../packages/shared/src/constants/camera.ts";
+
 export interface GameSnapshot {
   position: { x: number; y: number; z: number };
   velocity: { x: number; y: number; z: number };
@@ -12,11 +14,22 @@ export interface GameSnapshot {
   cameraPitch: number;
   /** Boom length in metres after collision resolution. */
   cameraBoom: number;
-  /** Extra pitch added by collision, radians. */
-  cameraLift: number;
+  /** How far a wall has raised the camera above its pivot, metres. */
+  cameraRise: number;
+  /** Between the centre of the picture and the player's aim, radians. */
+  cameraOffAim: number;
+  /** How solid the player's own character is drawn: it fades when the camera is on top of it. */
+  characterOpacity: number;
+  /** Effective look sensitivity, radians per pixel, per axis. */
+  lookSensitivity: { horizontal: number; vertical: number };
+  /** The player's saved scale on the default, per axis. */
+  lookSettings: { horizontal: number; vertical: number };
   cameraPosition: [number, number, number];
   fps: number;
   drawCalls: number;
+  /** Held on the GPU by three.js. */
+  geometries: number;
+  textures: number;
   characterSource: string;
   standHeight: number;
   /** Rendered character height, metres. */
@@ -36,6 +49,16 @@ export interface GameSnapshot {
   muzzleFlashVisible: boolean;
   muzzleFlashCount: number;
   effectCount: number;
+  /** What rounds have done to the map: marks stay, the rest is in the air. */
+  impacts: {
+    marks: number;
+    mostMarks: number;
+    sparks: number;
+    chips: number;
+    puffs: number;
+    lastMark: { point: number[]; normal: number[] } | null;
+    lastKind: "metal" | "concrete" | "wood" | null;
+  };
   aimTargetId: string;
   lastShot: {
     hit: boolean;
@@ -50,7 +73,7 @@ export interface GameSnapshot {
   handGripError: { right: number; left: number };
   /** World direction the barrel points. */
   weaponForward: [number, number, number];
-  /** Chest, head and spine X rotations, radians. Positive leans backward. */
+  /** Lean the aim adds to the chest, elevation of the face, lean of the lower spine, radians, in character space. Positive is back, or up. */
   poseAngles: { torso: number; head: number; spine: number };
   /** Height of each foot above the character ground plane, metres. */
   footHeight: { right: number; left: number };
@@ -60,6 +83,8 @@ export interface GameSnapshot {
   // --- Map (Phase 4) ---
   mapId: string;
   mapName: string;
+  /** Collision boxes drawn as a model instead. */
+  dressedBoxes: string[];
   mapBounds: { x: [number, number]; z: [number, number] };
   spawnId: string;
   spawnCount: number;
@@ -101,10 +126,30 @@ export interface GameSnapshot {
     lastShotHitPlayer: boolean;
     position: { x: number; y: number; z: number };
   }>;
+
+  // --- Hit volumes (Phase 5) ---
+  /** 0 = carrying the rifle, 1 = fully aimed. */
+  poseAimBlend: number;
+  /** The local character's death topple: 0 standing, 1 flat on its back. */
+  playerFall: number;
+  /** The Shift+F3 view: how many players' volumes are drawn, and where they stand. */
+  hitboxes: { shown: number; volumes: Array<{ x: number; y: number; z: number; crouched: boolean; yaw: number }> };
 }
 
-/** Mouse sensitivity from `CAMERA_CONFIG`, needed to convert angles to pixels. */
-export const MOUSE_SENSITIVITY = 0.0022;
+/**
+ * The default mouse sensitivity, radians per pixel, needed to convert angles to
+ * pixels. Each test starts with fresh storage, so no saved setting scales it.
+ */
+export const MOUSE_SENSITIVITY = CAMERA_CONFIG.sensitivity;
+
+/**
+ * Whole pixels of mouse movement that turn the view by `radians` at the default
+ * sensitivity. Tests are written in angles, so changing the default does not
+ * quietly change what they test.
+ */
+export function pixelsFor(radians: number): number {
+  return Math.round(radians / MOUSE_SENSITIVITY);
+}
 
 /** Collects console errors and page exceptions for the lifetime of a test. */
 export class ConsoleWatcher {

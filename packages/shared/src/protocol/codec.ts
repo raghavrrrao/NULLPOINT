@@ -1,8 +1,6 @@
 import {
   BUTTON_RESERVED_MASK,
   ClientMessageType,
-  ENTITY_FIELD_RESERVED_MASK,
-  EntityField,
   FIXED_SIZES,
   HELLO_MIN_BYTES,
   INPUT_COMMAND_BYTES,
@@ -11,18 +9,28 @@ import {
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
   RESERVED_CLIENT_IDS,
+  RESUME_TOKEN_BYTES,
   RESERVED_SERVER_IDS,
   ReasonCode,
-  SNAPSHOT_FLAG_RESERVED_MASK,
-  STATE_FLAG_RESERVED_MASK,
   ServerMessageType,
+  VERSION_PREFIX_BYTES,
+  WELCOME_FLAG_RESERVED_MASK,
+  WELCOME_MIN_BYTES,
 } from "./constants.ts";
-import { ByteReader, ByteWriter, ReadOverrunError } from "./cursor.ts";
-import { decodeFailure, decodeSuccess, type ClientMessage, type DecodeResult, type EntityState, type ServerMessage } from "./messages.ts";
-import { decodePitch, decodeYaw, encodePitch, encodeYaw } from "./quantise.ts";
+import { decodeCombat, decodeShotReport, writeCombat, writeShotReport } from "./combatCodec.ts";
+import { decodeFixed, failFromThrow, finishFrame, quantisedPitch, quantisedYaw } from "./codecSupport.ts";
+import { ByteReader, ByteWriter } from "./cursor.ts";
+import { decodeFailure, decodeSuccess, type ClientMessage, type DecodeResult, type ServerMessage } from "./messages.ts";
+import { decodePitch, decodeYaw } from "./quantise.ts";
+import { decodeSnapshot, writeSnapshot } from "./snapshotCodec.ts";
+
+/** The "no token" value of `C_HELLO.resumeToken`. */
+const NO_RESUME_TOKEN = new Uint8Array(RESUME_TOKEN_BYTES);
 
 /**
- * Protocol v1 encode/decode.
+ * Protocol v5 encode/decode. Snapshots (`snapshotCodec.ts`) and the combat
+ * messages (`combatCodec.ts`) are written and read in their own modules; this
+ * one dispatches, and holds everything else.
  *
  * Decoding **never throws**. §6 requires a clean close with a reason code for
  * every malformed frame and forbids throwing out of the read path, so every
@@ -34,6 +42,14 @@ import { decodePitch, decodeYaw, encodePitch, encodeYaw } from "./quantise.ts";
  *
  * Out-of-domain values are **rejected, not clamped** (§6.2). Clamping is for
  * values the server derives itself; a client sending one is a violation.
+ *
+ * Encoding, by contrast, **throws** on a message the wire cannot represent: an
+ * integer that does not fit its field, a non-finite number, a string over its
+ * field's byte cap, a `fieldMask` bit with no value behind it, or a frame over
+ * `MAX_FRAME_BYTES`. Each of those is a bug in the sender, and the alternative —
+ * silently truncating or wrapping — puts a plausible but wrong frame on the
+ * wire. Domain rules (reserved bits, sequence order) are left to the decoder,
+ * so a test can still build a violating frame deliberately.
  */
 
 // ---------------------------------------------------------------- encoding --
@@ -44,7 +60,8 @@ export function encodeClientMessage(message: ClientMessage): Uint8Array {
     case ClientMessageType.Hello:
       writer.u8(ClientMessageType.Hello);
       writer.u16(message.protocolVersion);
-      writer.str(message.idToken);
+      writer.str(message.idToken, LIMITS.idTokenMaxBytes);
+      writer.raw(message.resumeToken ?? NO_RESUME_TOKEN, RESUME_TOKEN_BYTES);
       break;
 
     case ClientMessageType.Input:
@@ -54,8 +71,8 @@ export function encodeClientMessage(message: ClientMessage): Uint8Array {
       for (const command of message.commands) {
         writer.u32(command.sequence);
         writer.u16(command.buttons);
-        writer.u16(encodeYaw(command.yaw));
-        writer.i16(encodePitch(command.pitch));
+        writer.u16(quantisedYaw(command.yaw));
+        writer.i16(quantisedPitch(command.pitch));
       }
       break;
 
@@ -67,8 +84,12 @@ export function encodeClientMessage(message: ClientMessage): Uint8Array {
     case ClientMessageType.Leave:
       writer.u8(ClientMessageType.Leave);
       break;
+
+    case ClientMessageType.Shot:
+      writeShotReport(writer, message);
+      break;
   }
-  return writer.finish();
+  return finishFrame(writer);
 }
 
 export function encodeServerMessage(message: ServerMessage): Uint8Array {
@@ -82,46 +103,19 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
       writer.u32(message.currentTick);
       writer.u8(message.simHz);
       writer.u8(message.snapshotHz);
+      writer.str(message.mapId, LIMITS.mapIdMaxBytes);
+      writer.u8(message.flags);
+      writer.raw(message.resumeToken, RESUME_TOKEN_BYTES);
       break;
 
     case ServerMessageType.Reject:
       writer.u8(ServerMessageType.Reject);
       writer.u16(message.reasonCode);
-      writer.str(message.detail);
+      writer.str(message.detail, LIMITS.detailMaxBytes);
       break;
 
     case ServerMessageType.Snapshot:
-      writer.u8(ServerMessageType.Snapshot);
-      writer.u32(message.tick);
-      writer.u32(message.serverTimeMs);
-      writer.u32(message.ackInputSequence);
-      writer.u8(message.flags);
-      writer.u32(message.baselineTick);
-      writer.u8(message.entities.length);
-      for (const entity of message.entities) {
-        writer.u16(entity.playerId);
-        writer.u16(entity.fieldMask);
-        // Ascending bit order, and only the fields the mask claims.
-        if ((entity.fieldMask & EntityField.Position) !== 0 && entity.position !== undefined) {
-          writer.f32(entity.position.x);
-          writer.f32(entity.position.y);
-          writer.f32(entity.position.z);
-        }
-        if ((entity.fieldMask & EntityField.Velocity) !== 0 && entity.velocity !== undefined) {
-          writer.f32(entity.velocity.x);
-          writer.f32(entity.velocity.y);
-          writer.f32(entity.velocity.z);
-        }
-        if ((entity.fieldMask & EntityField.Yaw) !== 0 && entity.yaw !== undefined) {
-          writer.u16(encodeYaw(entity.yaw));
-        }
-        if ((entity.fieldMask & EntityField.Pitch) !== 0 && entity.pitch !== undefined) {
-          writer.i16(encodePitch(entity.pitch));
-        }
-        if ((entity.fieldMask & EntityField.StateFlags) !== 0 && entity.stateFlags !== undefined) {
-          writer.u8(entity.stateFlags);
-        }
-      }
+      writeSnapshot(writer, message);
       break;
 
     case ServerMessageType.Pong:
@@ -133,7 +127,7 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
     case ServerMessageType.PlayerJoin:
       writer.u8(ServerMessageType.PlayerJoin);
       writer.u16(message.playerId);
-      writer.str(message.displayName);
+      writer.str(message.displayName, LIMITS.displayNameMaxBytes);
       break;
 
     case ServerMessageType.PlayerLeave:
@@ -141,8 +135,12 @@ export function encodeServerMessage(message: ServerMessage): Uint8Array {
       writer.u16(message.playerId);
       writer.u16(message.reasonCode);
       break;
+
+    case ServerMessageType.Combat:
+      writeCombat(writer, message);
+      break;
   }
-  return writer.finish();
+  return finishFrame(writer);
 }
 
 // ---------------------------------------------------------------- decoding --
@@ -176,6 +174,8 @@ export function decodeClientMessage(bytes: Uint8Array): DecodeResult<ClientMessa
         });
       case ClientMessageType.Leave:
         return decodeFixed(bytes, FIXED_SIZES.leave, () => ({ type: ClientMessageType.Leave }) as const);
+      case ClientMessageType.Shot:
+        return decodeShotReport(bytes);
       default:
         return unknownType(type, RESERVED_CLIENT_IDS);
     }
@@ -192,18 +192,7 @@ export function decodeServerMessage(bytes: Uint8Array): DecodeResult<ServerMessa
   try {
     switch (type) {
       case ServerMessageType.Welcome:
-        return decodeFixed(bytes, FIXED_SIZES.welcome, (reader) => {
-          reader.u8();
-          return {
-            type: ServerMessageType.Welcome,
-            protocolVersion: reader.u16(),
-            playerId: reader.u16(),
-            serverTimeMs: reader.u32(),
-            currentTick: reader.u32(),
-            simHz: reader.u8(),
-            snapshotHz: reader.u8(),
-          } as const;
-        });
+        return decodeWelcome(bytes);
       case ServerMessageType.Reject:
         return decodeReject(bytes);
       case ServerMessageType.Snapshot:
@@ -228,6 +217,8 @@ export function decodeServerMessage(bytes: Uint8Array): DecodeResult<ServerMessa
             reasonCode: reader.u16() as ReasonCode,
           } as const;
         });
+      case ServerMessageType.Combat:
+        return decodeCombat(bytes);
       default:
         return unknownType(type, RESERVED_SERVER_IDS);
     }
@@ -241,53 +232,40 @@ function unknownType(type: number, reserved: readonly number[]): DecodeResult<ne
   return decodeFailure(ReasonCode.UnknownMessage, `unknown type 0x${type.toString(16)}${note}`);
 }
 
-/** A read overrun is a truncated frame; anything else is a genuine fault. */
-function failFromThrow(error: unknown): DecodeResult<never> {
-  if (error instanceof ReadOverrunError) {
-    return decodeFailure(ReasonCode.BadLength, `truncated frame: ${error.message}`);
-  }
-  if (error instanceof TypeError) {
-    // `TextDecoder` with `fatal: true` throws this on invalid UTF-8.
-    return decodeFailure(ReasonCode.InvalidField, "invalid UTF-8 in a string field");
-  }
-  return decodeFailure(ReasonCode.InternalError, error instanceof Error ? error.message : "decode failed");
-}
-
-function decodeFixed<T>(
-  bytes: Uint8Array,
-  size: number,
-  read: (reader: ByteReader) => T,
-): DecodeResult<T> {
-  if (bytes.byteLength !== size) {
-    return decodeFailure(ReasonCode.BadLength, `expected ${size} bytes, got ${bytes.byteLength}`);
-  }
-  return decodeSuccess(read(new ByteReader(bytes)));
-}
-
 function decodeHello(bytes: Uint8Array): DecodeResult<ClientMessage> {
-  if (bytes.byteLength < HELLO_MIN_BYTES) {
+  if (bytes.byteLength < VERSION_PREFIX_BYTES) {
     return decodeFailure(ReasonCode.BadLength, `C_HELLO needs ${HELLO_MIN_BYTES}+ bytes`);
   }
   const reader = new ByteReader(bytes);
   reader.u8();
   const protocolVersion = reader.u16();
-  const idToken = reader.str(LIMITS.idTokenMaxBytes);
-
-  if (reader.remaining !== 0) {
-    return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after C_HELLO`);
-  }
-  // Version is checked before the token: a client on the wrong version has no
-  // business being told anything about its credentials.
+  // The version comes first, before anything its layout decides: another
+  // version's hello is laid out differently, and its client must be told it is
+  // out of date — not that its frame is the wrong length. A client on the wrong
+  // version is also told nothing about its credentials.
   if (protocolVersion !== PROTOCOL_VERSION) {
     return decodeFailure(
       ReasonCode.VersionMismatch,
       `protocol ${protocolVersion}, server speaks ${PROTOCOL_VERSION}`,
     );
   }
+  if (bytes.byteLength < HELLO_MIN_BYTES) {
+    return decodeFailure(ReasonCode.BadLength, `C_HELLO needs ${HELLO_MIN_BYTES}+ bytes`);
+  }
+  const idToken = reader.str(LIMITS.idTokenMaxBytes);
+  const resumeToken = reader.raw(RESUME_TOKEN_BYTES);
+
+  if (reader.remaining !== 0) {
+    return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after C_HELLO`);
+  }
   if (idToken.length < LIMITS.idTokenMinBytes) {
     return decodeFailure(ReasonCode.AuthFailed, "empty idToken");
   }
-  return decodeSuccess({ type: ClientMessageType.Hello, protocolVersion, idToken });
+  return decodeSuccess(
+    resumeToken.some((byte) => byte !== 0)
+      ? { type: ClientMessageType.Hello, protocolVersion, idToken, resumeToken }
+      : { type: ClientMessageType.Hello, protocolVersion, idToken },
+  );
 }
 
 function decodeInput(bytes: Uint8Array): DecodeResult<ClientMessage> {
@@ -335,6 +313,53 @@ function decodeInput(bytes: Uint8Array): DecodeResult<ClientMessage> {
   return decodeSuccess({ type: ClientMessageType.Input, ackSnapshotTick, commands });
 }
 
+function decodeWelcome(bytes: Uint8Array): DecodeResult<ServerMessage> {
+  if (bytes.byteLength < VERSION_PREFIX_BYTES) {
+    return decodeFailure(ReasonCode.BadLength, `S_WELCOME needs ${WELCOME_MIN_BYTES}+ bytes`);
+  }
+  const reader = new ByteReader(bytes);
+  reader.u8();
+  const protocolVersion = reader.u16();
+  // As with `C_HELLO`: another version's welcome is laid out differently, and
+  // what the client must hear is that the server is a different version.
+  if (protocolVersion !== PROTOCOL_VERSION) {
+    return decodeFailure(
+      ReasonCode.VersionMismatch,
+      `server speaks protocol ${protocolVersion}, this client ${PROTOCOL_VERSION}`,
+    );
+  }
+  if (bytes.byteLength < WELCOME_MIN_BYTES) {
+    return decodeFailure(ReasonCode.BadLength, `S_WELCOME needs ${WELCOME_MIN_BYTES}+ bytes`);
+  }
+  const playerId = reader.u16();
+  const serverTimeMs = reader.u32();
+  const currentTick = reader.u32();
+  const simHz = reader.u8();
+  const snapshotHz = reader.u8();
+  const mapId = reader.str(LIMITS.mapIdMaxBytes);
+  const flags = reader.u8();
+  const resumeToken = reader.raw(RESUME_TOKEN_BYTES);
+  // An empty map id cannot get here: it leaves the frame under the minimum.
+  if (reader.remaining !== 0) {
+    return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after S_WELCOME`);
+  }
+  if ((flags & WELCOME_FLAG_RESERVED_MASK) !== 0) {
+    return decodeFailure(ReasonCode.InvalidField, `S_WELCOME flags 0x${flags.toString(16)} set reserved bits`);
+  }
+  return decodeSuccess({
+    type: ServerMessageType.Welcome,
+    protocolVersion,
+    playerId,
+    serverTimeMs,
+    currentTick,
+    simHz,
+    snapshotHz,
+    mapId,
+    flags,
+    resumeToken,
+  });
+}
+
 function decodeReject(bytes: Uint8Array): DecodeResult<ServerMessage> {
   const reader = new ByteReader(bytes);
   reader.u8();
@@ -355,74 +380,4 @@ function decodePlayerJoin(bytes: Uint8Array): DecodeResult<ServerMessage> {
     return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after S_PLAYER_JOIN`);
   }
   return decodeSuccess({ type: ServerMessageType.PlayerJoin, playerId, displayName });
-}
-
-function decodeSnapshot(bytes: Uint8Array): DecodeResult<ServerMessage> {
-  const reader = new ByteReader(bytes);
-  reader.u8();
-  const tick = reader.u32();
-  const serverTimeMs = reader.u32();
-  const ackInputSequence = reader.u32();
-  const flags = reader.u8();
-  const baselineTick = reader.u32();
-  const entityCount = reader.u8();
-
-  if ((flags & SNAPSHOT_FLAG_RESERVED_MASK) !== 0) {
-    return decodeFailure(ReasonCode.InvalidField, `snapshot flags 0x${flags.toString(16)} sets a reserved bit`);
-  }
-
-  const entities: EntityState[] = [];
-  for (let i = 0; i < entityCount; i++) {
-    const playerId = reader.u16();
-    const fieldMask = reader.u16();
-
-    if ((fieldMask & ENTITY_FIELD_RESERVED_MASK) !== 0) {
-      return decodeFailure(ReasonCode.InvalidField, `fieldMask 0x${fieldMask.toString(16)} sets a reserved bit`);
-    }
-
-    const entity: {
-      playerId: number;
-      fieldMask: number;
-      position?: { x: number; y: number; z: number };
-      velocity?: { x: number; y: number; z: number };
-      yaw?: number;
-      pitch?: number;
-      stateFlags?: number;
-    } = { playerId, fieldMask };
-
-    if ((fieldMask & EntityField.Position) !== 0) {
-      entity.position = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
-    }
-    if ((fieldMask & EntityField.Velocity) !== 0) {
-      entity.velocity = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
-    }
-    if ((fieldMask & EntityField.Yaw) !== 0) entity.yaw = decodeYaw(reader.u16());
-    if ((fieldMask & EntityField.Pitch) !== 0) entity.pitch = decodePitch(reader.i16());
-    if ((fieldMask & EntityField.StateFlags) !== 0) {
-      const stateFlags = reader.u8();
-      if ((stateFlags & STATE_FLAG_RESERVED_MASK) !== 0) {
-        return decodeFailure(
-          ReasonCode.InvalidField,
-          `stateFlags 0x${stateFlags.toString(16)} sets a reserved bit`,
-        );
-      }
-      entity.stateFlags = stateFlags;
-    }
-
-    entities.push(entity);
-  }
-
-  if (reader.remaining !== 0) {
-    return decodeFailure(ReasonCode.BadLength, `${reader.remaining} trailing bytes after S_SNAPSHOT`);
-  }
-
-  return decodeSuccess({
-    type: ServerMessageType.Snapshot,
-    tick,
-    serverTimeMs,
-    ackInputSequence,
-    flags,
-    baselineTick,
-    entities,
-  });
 }

@@ -119,6 +119,7 @@ export const MAP01: MapDefinition = {
   geometry: MAP01_GAMEPLAY.geometry,
   spawns: MAP01_GAMEPLAY.spawns,
   decor: MAP01_DECOR,
+  placements: [],
   targets: MAP01_TARGETS,
   bots: MAP01_BOTS,
   lighting: {

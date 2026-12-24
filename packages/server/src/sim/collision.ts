@@ -3,11 +3,11 @@ import type { ArenaBox, GameplayMap } from "@nullpoint/shared";
 /**
  * Turns a map's shared geometry into physics-engine-ready collider descriptions.
  *
- * Deliberately **not** Rapier-specific and deliberately not a world: Session A's
+ * Deliberately **not** Rapier-specific and deliberately not a world: Phase 3 Session A's
  * job is to prove the shared map data is sufficient for the server to build one,
  * not to build it. `Rapier.ColliderDesc.cuboid(halfExtents)` plus a translation
  * and rotation is exactly what the client already does with the same list
- * (`world/Arena.ts`), so a matching world is a mechanical step in Session B.
+ * (`world/Arena.ts`), so a matching world is a mechanical step in Phase 3 Session B.
  *
  * Keeping this a pure function also means the geometry can be checked without
  * loading a physics engine at all.

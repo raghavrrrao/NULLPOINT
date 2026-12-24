@@ -115,6 +115,11 @@ Canonical documents — keep them in sync, never let them contradict each other:
   document; if they disagree, the document is updated in the same change.**
 - Every protocol change bumps `PROTOCOL_VERSION` and is logged in the
   changelog section of `NETWORK_PROTOCOL.md`.
+  - **One exception, approved by the developer on 2026-12-24:** `S_COMBAT`
+    `SHOT` is sent to its shooter as well, still as version 5. Only who receives
+    it changed, no byte of it, and clients and servers from before and after
+    work together. It is no precedent: the next change bumps the version, or
+    needs an approval of its own.
 - Binary messages are little-endian.
 - A message with an unknown type, a bad length, or a version mismatch causes a
   clean disconnect with a reason code — never a crash, never a partial read.
@@ -153,7 +158,8 @@ Canonical documents — keep them in sync, never let them contradict each other:
 
 ## 10. Git
 
-- `main` stays working. Feature work happens on branches.
+- `master` stays working — it is the repository's default and only long-lived
+  branch, tracking `origin/master`. Feature work happens on branches.
 - Commit messages: `type(scope): summary` — e.g. `feat(net): add snapshot delta`.
 - **Do not commit or push unless the developer asks.**
 - Never commit secrets, service-account keys, `.env` files, or Firebase Admin

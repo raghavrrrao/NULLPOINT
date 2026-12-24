@@ -321,6 +321,34 @@ export function stepCharacterMovement(
 }
 
 /**
+ * Vertical settling ignored for a character standing still on the ground,
+ * metres.
+ *
+ * Asked every tick to press into the floor, Rapier's controller holds the
+ * capsule its `offset` above it and lands a fraction of a millimetre either
+ * side — 0.01998 one tick, 0.02008 the next. Nobody can see that, but it means
+ * a standing character's position changes on every tick, so every snapshot
+ * must carry it: measured, an idle 8-player room cost 148 bytes a snapshot per
+ * client instead of 19.
+ *
+ * Only a character that is standing — grounded on consecutive ticks and asking
+ * to move nowhere horizontally — is filtered. A moving character's small
+ * vertical corrections are real (floor seams, gentle slopes) and dropping them
+ * lets the capsule sink into the floor until it snags; that was tried first.
+ */
+export const REST_SETTLE_EPSILON = 0.0005;
+
+/**
+ * How much of a tick's rise may go missing before it means a ceiling, metres.
+ *
+ * Sliding up along a wall, Rapier's controller returns up to half a millimetre
+ * less than it was asked for. Taking that for a ceiling ended most jumps made
+ * against a wall or cover a few ticks after take-off. A real ceiling that is
+ * this close to being cleared stops the next tick completely.
+ */
+export const CEILING_TOLERANCE = 0.001;
+
+/**
  * Writes the result of the collision solve back into the simulation state.
  *
  * Horizontal velocity is deliberately **not** rewritten from the applied
@@ -340,8 +368,15 @@ export function commitMovementResult(
   dt: number,
   config: PlayerConfig,
 ): void {
+  const settling =
+    grounded &&
+    state.grounded &&
+    requestedDisplacement.x === 0 &&
+    requestedDisplacement.z === 0 &&
+    requestedDisplacement.y <= 0 &&
+    Math.abs(appliedDisplacement.y) < REST_SETTLE_EPSILON;
   state.position.x += appliedDisplacement.x;
-  state.position.y += appliedDisplacement.y;
+  if (!settling) state.position.y += appliedDisplacement.y;
   state.position.z += appliedDisplacement.z;
 
   state.measuredSpeed =
@@ -349,13 +384,16 @@ export function commitMovementResult(
 
   // A ceiling is the one case that must feed back: without it the character
   // keeps its upward velocity while pinned under an overhang and hangs there.
-  if (state.velocity.y > 0 && appliedDisplacement.y < requestedDisplacement.y - 1e-5) {
+  if (state.velocity.y > 0 && appliedDisplacement.y < requestedDisplacement.y - CEILING_TOLERANCE) {
     state.velocity.y = 0;
   }
 
+  // The solver reports ground for anything close beneath the capsule, and a
+  // jump passing the edge of cover has that. Rising is never standing: taking
+  // its word gave a second jump in mid-air.
   const wasGrounded = state.grounded;
-  state.grounded = grounded;
-  if (grounded) {
+  state.grounded = grounded && state.velocity.y <= 0;
+  if (state.grounded) {
     state.timeSinceGrounded = 0;
     if (state.velocity.y < 0) state.velocity.y = config.groundStickVelocity;
   } else if (wasGrounded) {

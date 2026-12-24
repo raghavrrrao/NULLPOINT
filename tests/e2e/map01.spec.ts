@@ -1,9 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { MAP01_METRICS } from "../../packages/client/src/map/map01.ts";
+import { MAP01_GEOMETRY, MAP01_METRICS } from "../../packages/client/src/map/map01.ts";
+import { CAMERA_CONFIG } from "../../packages/shared/src/constants/camera.ts";
 
 import {
   ConsoleWatcher,
+  MOUSE_SENSITIVITY,
   aimAt,
   damagePlayer,
   engagePointerLock,
@@ -14,6 +16,7 @@ import {
   healPlayer,
   recordFrames,
   snapshot,
+  type GameSnapshot,
   startGame,
   teleport,
 } from "./helpers.ts";
@@ -43,7 +46,7 @@ async function faceNorth(page: Page): Promise<void> {
       (
         window as unknown as { __NULLPOINT__: { applyMouseDelta(a: number, b: number): void } }
       ).__NULLPOINT__.applyMouseDelta(dx as number, 0);
-    }, delta / 0.0022);
+    }, delta / MOUSE_SENSITIVITY);
     await frames(page, 3);
   }
 }
@@ -57,6 +60,31 @@ async function walkNorth(page: Page, count: number): Promise<number> {
   await frames(page, 15);
   return Math.max(...samples.map((s) => s.position.y));
 }
+
+/**
+ * Runs north from `at` with `keys` held until on the deck, or for `maxFrames`,
+ * and reports the highest point seen.
+ *
+ * Stops on arrival: the player is there within 35 frames, and what follows is
+ * only time spent pushing against the railing — on a software renderer, half of
+ * the test's time limit.
+ */
+async function climbToDeck(page: Page, at: [number, number, number], keys: string[], maxFrames: number): Promise<number> {
+  await teleport(page, at[0], at[1], at[2]);
+  await frames(page, 25);
+  await faceNorth(page);
+  for (const key of keys) await page.keyboard.down(key);
+  let highest = -Infinity;
+  for (let i = 0; i < maxFrames && highest <= MAP01_METRICS.deckHeight - 0.2; i += CLIMB_STRETCH) {
+    const samples = await recordFrames(page, CLIMB_STRETCH);
+    highest = Math.max(highest, ...samples.map((s) => s.position.y));
+  }
+  for (const key of keys) await page.keyboard.up(key);
+  return highest;
+}
+
+/** Frames recorded between two looks at whether the climb is done. */
+const CLIMB_STRETCH = 10;
 
 test.describe("map 01 loads", () => {
   test("is the game default and loads without errors", async ({ page }) => {
@@ -140,23 +168,11 @@ test.describe("map 01 traversal", () => {
     await startGame(page, MAP);
     await engagePointerLock(page);
 
-    await teleport(page, 13, 0.6, 2);
-    await frames(page, 25);
-    expect(await walkNorth(page, 130), "walking should reach the deck").toBeGreaterThan(
+    expect(await climbToDeck(page, [13, 0.6, 2], ["w"], 130), "walking should reach the deck").toBeGreaterThan(
       MAP01_METRICS.deckHeight - 0.2,
     );
-
-    await teleport(page, 13, 0.6, 3);
-    await frames(page, 25);
-    await faceNorth(page);
-    await page.keyboard.down("Shift");
-    await page.keyboard.down("w");
-    const samples = await recordFrames(page, 130);
-    await page.keyboard.up("w");
-    await page.keyboard.up("Shift");
-
     expect(
-      Math.max(...samples.map((s) => s.position.y)),
+      await climbToDeck(page, [13, 0.6, 3], ["Shift", "w"], 130),
       "sprinting should reach the deck too",
     ).toBeGreaterThan(MAP01_METRICS.deckHeight - 0.2);
   });
@@ -222,7 +238,90 @@ test.describe("map 01 traversal", () => {
   });
 });
 
+/**
+ * How far the camera is from the nearest piece of solid geometry, m, or how
+ * deep inside it (negative). Axis-aligned boxes only; the one rotated box is
+ * the ramp, which none of these routes goes near.
+ */
+function clearance(camera: readonly number[]): number {
+  let nearest = Infinity;
+  for (const box of MAP01_GEOMETRY) {
+    if (box.rotation !== undefined) continue;
+    // Per axis: how far beyond the box's face the camera is (negative inside).
+    const offsets = [0, 1, 2].map(
+      (axis) => Math.abs((camera[axis] ?? 0) - (box.position[axis] ?? 0)) - (box.size[axis] ?? 0) / 2,
+    );
+    const outside = offsets.map((offset) => Math.max(offset, 0));
+    const inside = Math.max(...offsets);
+    const distance = inside > 0 ? Math.hypot(...outside) : inside;
+    nearest = Math.min(nearest, distance);
+  }
+  return nearest;
+}
+
+/** Holds `keys` for `count` frames from `at`, facing north, and records every frame. */
+async function route(page: Page, at: [number, number, number], keys: string[], count: number): Promise<GameSnapshot[]> {
+  await teleport(page, at[0], at[1], at[2]);
+  await faceNorth(page);
+  await frames(page, 20);
+  for (const key of keys) await page.keyboard.down(key);
+  const samples = await recordFrames(page, count);
+  for (const key of keys) await page.keyboard.up(key);
+  return samples;
+}
+
 test.describe("map 01 camera", () => {
+  test("keeps its distance with a wall at the right shoulder", async ({ page }) => {
+    const watcher = new ConsoleWatcher(page);
+    await startGame(page, MAP);
+
+    // North along the east route wall, whose face is at x = 16.3: close enough
+    // that the 0.55 m shoulder offset reaches into it. Starting far enough north
+    // that the entry cover (z ≥ 12.9) is beyond the boom's reach behind.
+    const walk = await route(page, [15.8, 0.6, 8.5], ["w"], 60);
+    // North of z = 0 the stairs close in on the wall's end and there is no room
+    // for the boom. How far 60 frames go depends on the renderer: to there and
+    // beyond, on a slow one. `tests/integration/map01Slit.test.ts` has that passage.
+    const samples = walk.filter((s) => s.position.z > 0);
+    const first = samples[0];
+    const last = samples.at(-1);
+    expect(first !== undefined && last !== undefined).toBe(true);
+    if (first === undefined || last === undefined) return;
+    expect(first.position.z - last.position.z, "the route was walked").toBeGreaterThan(3);
+    expect(Math.min(...samples.map((s) => s.position.x)), "hugging the wall").toBeGreaterThan(15.6);
+
+    // Regression: the boom started at the shoulder point unchecked. Inside the
+    // wall, the boom sweep found no room at all, and the camera sat in the
+    // character's head — and in the wall — for the whole walk.
+    expect(Math.min(...samples.map((s) => s.cameraBoom)), "nothing is behind, so no compression").toBeGreaterThan(3.0);
+    expect(Math.max(...samples.map((s) => s.cameraOffAim)), "and no tilt").toBeLessThan(0.001);
+    // For as long as the wall is there: it ends at z = -2, and a player who walks
+    // on has the camera swing out over the open floor behind its end.
+    const besideWall = walk.filter((s) => s.cameraPosition[2] > -2);
+    expect(Math.max(...besideWall.map((s) => s.cameraPosition[0])), "camera stays this side of the wall").toBeLessThan(16.3);
+    // For the whole walk, the passage and beyond included.
+    expect(Math.min(...walk.map((s) => clearance(s.cameraPosition))), "camera clear of every surface, m").toBeGreaterThan(
+      CAMERA_CONFIG.near,
+    );
+    expect(watcher.errors).toEqual([]);
+  });
+
+  test("never enters geometry while strafing across the arena into a wall", async ({ page }) => {
+    await startGame(page, MAP);
+
+    // East along z = 1.4: behind the medium cover and the pillars' lane, and
+    // on into the east route wall, which ends at the right shoulder.
+    const samples = await route(page, [-10, 0.6, 1.4], ["d"], 90);
+    const last = samples.at(-1);
+    expect(last !== undefined && last.position.x > 15.5, "reached the wall").toBe(true);
+
+    const worst = Math.min(...samples.map((s) => clearance(s.cameraPosition)));
+    // The near plane is 0.1 m; anything closer shows the inside of the wall.
+    expect(worst, "closest approach to any surface, m").toBeGreaterThan(CAMERA_CONFIG.near);
+    // Pressed against the wall at the end, the boom still has its length.
+    expect(last?.cameraBoom ?? 0).toBeGreaterThan(3.0);
+  });
+
   test("holds its distance in the open, compresses at cover, and recovers", async ({ page }) => {
     await startGame(page, MAP);
     await engagePointerLock(page);
@@ -231,7 +330,7 @@ test.describe("map 01 camera", () => {
     await frames(page, 40);
     const open = await snapshot(page);
     expect(open.cameraBoom).toBeGreaterThan(3.0);
-    expect(open.cameraLift).toBeLessThan(0.05);
+    expect(open.cameraOffAim).toBeLessThan(0.001);
 
     // Hard against the full-height entry wall.
     await teleport(page, -14.5, 0.6, 12);
@@ -243,7 +342,7 @@ test.describe("map 01 camera", () => {
     await frames(page, 70);
     const recovered = await snapshot(page);
     expect(recovered.cameraBoom, "and ease back out").toBeGreaterThan(3.0);
-    expect(recovered.cameraLift).toBeLessThan(0.05);
+    expect(recovered.cameraOffAim).toBeLessThan(0.001);
   });
 
   test("never places the camera outside the boundary", async ({ page }) => {
@@ -277,6 +376,9 @@ test.describe("map 01 camera", () => {
   });
 });
 
+/** Ample for the moving target to cross (0.7 s of its 7 s cycle), at 60 frames a second. */
+const MOVER_PASSES_FRAMES = 90;
+
 test.describe("map 01 combat", () => {
   test("targets can be engaged at short and long range", async ({ page }) => {
     await startGame(page, MAP);
@@ -295,10 +397,14 @@ test.describe("map 01 combat", () => {
       const before = findTarget(await snapshot(page), id);
       await page.mouse.down({ button: "right" });
       await aimAt(page, before.position.x, before.position.y, before.position.z);
-      expect(
-        (await snapshot(page)).aimTargetId,
+      // M01_MOVER slides across the line to the far target, and covers it for a
+      // tenth of its cycle. A player waits for it to pass, and so does this.
+      await expectEventually(
+        page,
         `${id} should be visible from (${from.x}, ${from.z})`,
-      ).toBe(id);
+        (s) => s.aimTargetId === id,
+        MOVER_PASSES_FRAMES,
+      );
 
       await page.mouse.down({ button: "left" });
       await frames(page, 8);

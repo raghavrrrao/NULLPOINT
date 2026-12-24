@@ -183,6 +183,27 @@ describe("commitMovementResult", () => {
     assert.equal(s.velocity.y, 0);
   });
 
+  it("is not on the ground while rising, whatever the physics reports, and gets no second jump", () => {
+    const s = createCharacterSimState(vec3());
+    s.grounded = true;
+    s.jumpBufferRemaining = cfg.jumpBufferTime;
+    assert.equal(tryConsumeJump(s, cfg), true);
+
+    const rise = vec3(0, s.velocity.y * SIM_DT, 0);
+    commitMovementResult(s, rise, rise, true, SIM_DT, cfg);
+    assert.equal(s.grounded, false);
+    assert.equal(s.movementState, MovementState.Jump);
+    s.jumpBufferRemaining = cfg.jumpBufferTime;
+    assert.equal(tryConsumeJump(s, cfg), false);
+
+    // Coming down onto the same ground is a landing, and gives the jump back.
+    s.velocity.y = -1;
+    const fall = vec3(0, -SIM_DT, 0);
+    commitMovementResult(s, fall, fall, true, SIM_DT, cfg);
+    assert.equal(s.grounded, true);
+    assert.equal(tryConsumeJump(s, cfg), true);
+  });
+
   it("advances position by the applied displacement", () => {
     const s = createCharacterSimState(vec3(1, 2, 3));
     const applied = vec3(0.5, -0.25, 1);

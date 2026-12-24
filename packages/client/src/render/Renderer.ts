@@ -61,6 +61,28 @@ export class Renderer {
     this.camera.updateProjectionMatrix();
   }
 
+  /**
+   * Draws everything once, in and out of view, shown and hidden, into a single
+   * pixel, so that the shaders are compiled and the textures and geometry are on
+   * the card before play starts. Left to the first time each is seen, that is a
+   * stall of a quarter of a second in the middle of a game.
+   */
+  prepare(scene: THREE.Scene): void {
+    const hidden: THREE.Object3D[] = [];
+    const culled: THREE.Object3D[] = [];
+    scene.traverse((object) => {
+      if (!object.visible) hidden.push(object);
+      if (object.frustumCulled) culled.push(object);
+    });
+    for (const object of hidden) object.visible = true;
+    for (const object of culled) object.frustumCulled = false;
+    this.renderer.setViewport(0, 0, 1, 1);
+    this.renderer.render(scene, this.camera);
+    for (const object of hidden) object.visible = false;
+    for (const object of culled) object.frustumCulled = true;
+    this.resize();
+  }
+
   render(scene: THREE.Scene): void {
     this.renderer.render(scene, this.camera);
   }
@@ -71,6 +93,12 @@ export class Renderer {
 
   get triangles(): number {
     return this.renderer.info.render.triangles;
+  }
+
+  /** GPU-side objects three.js is holding: a count that only ever grows is a leak. */
+  get memory(): { readonly geometries: number; readonly textures: number } {
+    const { geometries, textures } = this.renderer.info.memory;
+    return { geometries, textures };
   }
 
   dispose(): void {

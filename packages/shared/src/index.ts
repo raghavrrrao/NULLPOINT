@@ -13,3 +13,4 @@ export * from "./combat/index.ts";
 export * from "./map/index.ts";
 export * from "./protocol/index.ts";
 export * from "./util/logger.ts";
+export * from "./util/displayName.ts";
